@@ -107,29 +107,42 @@ class EconomyManager:
     async def _manage_gas(self) -> None:
         """Build extractors and keep them staffed.
 
-        Gas priority: one extractor per base once Spawning Pool exists,
-        so Metabolic Boost can be researched immediately.
+        Gas cap by phase prevents over-extracting early:
+          early → 1 extractor total  (enough for Metabolic Boost)
+          mid   → 2 extractors       (main + natural geyser)
+          late  → all geysers
+
+        Limiting early gas means fewer drones pulled off minerals while
+        Metabolic Boost research is in progress.
         """
         pool_exists = self.bot.structures(UnitTypeId.SPAWNINGPOOL).exists
         if not pool_exists:
             return
 
-        # Build extractors near each hatchery that doesn't have one yet
-        hatcheries = (
-            self.bot.structures(UnitTypeId.HATCHERY).ready
-            | self.bot.structures(UnitTypeId.LAIR).ready
-            | self.bot.structures(UnitTypeId.HIVE).ready
-        )
-        for hatch in hatcheries:
-            geysers_nearby = self.bot.vespene_geyser.closer_than(10, hatch)
-            for geyser in geysers_nearby:
-                # Skip if extractor already exists on this geyser
-                if self.bot.gas_buildings.closer_than(2, geyser).exists:
-                    continue
-                if self.bot.can_afford(UnitTypeId.EXTRACTOR):
-                    await self.bot.build(UnitTypeId.EXTRACTOR, geyser)
-                    logger.info("Building Extractor near %s", hatch.position)
-                    return  # one at a time
+        phase = get_phase(self.bot.time)
+        max_extractors = {"early": 1, "mid": 2, "late": 999}[phase]
+
+        # Count total gas buildings (gas_buildings includes under-construction ones)
+        current_count = self.bot.gas_buildings.amount
+
+        if current_count < max_extractors:
+            hatcheries = (
+                self.bot.structures(UnitTypeId.HATCHERY).ready
+                | self.bot.structures(UnitTypeId.LAIR).ready
+                | self.bot.structures(UnitTypeId.HIVE).ready
+            )
+            for hatch in hatcheries:
+                geysers_nearby = self.bot.vespene_geyser.closer_than(12, hatch)
+                for geyser in geysers_nearby:
+                    if self.bot.gas_buildings.closer_than(2, geyser).exists:
+                        continue
+                    if self.bot.can_afford(UnitTypeId.EXTRACTOR):
+                        await self.bot.build(UnitTypeId.EXTRACTOR, geyser)
+                        logger.info(
+                            "Building Extractor near %s (phase=%s, count=%d/%d)",
+                            hatch.position, phase, current_count + 1, max_extractors,
+                        )
+                        return  # one at a time
 
         # Staff existing extractors
         for extractor in self.bot.gas_buildings.ready:
