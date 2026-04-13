@@ -61,6 +61,8 @@ class EconomyManager:
         await self._manage_supply()
         await self._manage_workers()
         await self._manage_gas()
+        await self._manage_expansion()
+        await self._manage_queens()
         await self._manage_tech_buildings()
         self._manage_upgrades()
         await self._manage_army()
@@ -99,6 +101,110 @@ class EconomyManager:
         if current_workers < ideal_workers:
             if self.bot.can_afford(UnitTypeId.DRONE):
                 self.bot.train(UnitTypeId.DRONE)
+
+    # ------------------------------------------------------------------
+    # Expansion
+    # ------------------------------------------------------------------
+
+    async def _manage_expansion(self) -> None:
+        """Build new hatcheries based on saturation and Artosis +1 doctrine.
+
+        Triggers:
+          1. Saturation  — drones ≥ 85 % of current ideal capacity.
+          2. Artosis     — we have ≤ enemy base count (always want +1).
+
+        Caps by phase: early=2, mid=4, late=6 (hard ceiling).
+        Does not build if a hatchery is already pending (includes morphing).
+        """
+        phase = get_phase(self.bot.time)
+        max_bases = {"early": 2, "mid": 4, "late": 6}[phase]
+
+        hatcheries = (
+            self.bot.structures(UnitTypeId.HATCHERY)
+            | self.bot.structures(UnitTypeId.LAIR)
+            | self.bot.structures(UnitTypeId.HIVE)
+        )
+        base_count = hatcheries.amount
+
+        if base_count >= max_bases:
+            return
+
+        # Avoid queuing a second hatchery while one is already being built
+        if self.bot.already_pending(UnitTypeId.HATCHERY):
+            return
+
+        # Trigger 1: saturation
+        ideal_drones = base_count * MAX_WORKERS_PER_BASE
+        saturated = ideal_drones > 0 and self.bot.workers.amount >= ideal_drones * 0.85
+
+        # Trigger 2: Artosis +1 doctrine
+        enemy_bases  = getattr(self.bot, "enemy_expansion_count", 1)
+        need_artosis = base_count <= enemy_bases
+
+        if not (saturated or need_artosis):
+            return
+
+        if not self.bot.can_afford(UnitTypeId.HATCHERY):
+            return
+
+        location = await self.bot.get_next_expansion()
+        if location is None:
+            logger.warning("No expansion location found — skipping expand")
+            return
+
+        await self.bot.build(UnitTypeId.HATCHERY, near=location)
+        pct = int(self.bot.workers.amount / ideal_drones * 100) if ideal_drones else 0
+        logger.info(
+            "Expanding to %s | base_count=%d→%d | sat=%d%% | enemy_bases=%d",
+            location, base_count, base_count + 1, pct, enemy_bases,
+        )
+
+    # ------------------------------------------------------------------
+    # Queens
+    # ------------------------------------------------------------------
+
+    async def _manage_queens(self) -> None:
+        """Ensure one queen per hatchery/lair/hive is being produced.
+
+        Trains a new queen whenever:
+          - There are fewer queens (alive + pending) than bases.
+          - A spawning pool and at least one hatchery are ready.
+          - We can afford a queen.
+
+        Queens are trained from the hatchery with the most energy (likely
+        idle and ready to inject).
+        """
+        pool_exists = self.bot.structures(UnitTypeId.SPAWNINGPOOL).ready.exists
+        if not pool_exists:
+            return
+
+        hatcheries = (
+            self.bot.structures(UnitTypeId.HATCHERY).ready
+            | self.bot.structures(UnitTypeId.LAIR).ready
+            | self.bot.structures(UnitTypeId.HIVE).ready
+        )
+        if not hatcheries:
+            return
+
+        base_count    = hatcheries.amount
+        queens_total  = (
+            self.bot.units(UnitTypeId.QUEEN).amount
+            + self.bot.already_pending(UnitTypeId.QUEEN)
+        )
+
+        if queens_total >= base_count:
+            return
+
+        if not self.bot.can_afford(UnitTypeId.QUEEN):
+            return
+
+        # Train from the hatchery with the most available energy
+        hatch = max(hatcheries, key=lambda h: h.energy)
+        hatch.train(UnitTypeId.QUEEN)
+        logger.info(
+            "Training Queen at %s (queens=%d, bases=%d)",
+            hatch.position, queens_total + 1, base_count,
+        )
 
     # ------------------------------------------------------------------
     # Gas
