@@ -1,1 +1,1 @@
-"""bot — Core bot package for zerg-brain."""
+"""bot — Core bot package for CyberSwarm."""

@@ -21,7 +21,7 @@ from sc2.position import Point2
 from sc2.unit import Unit
 
 if TYPE_CHECKING:
-    from bot.bot import ZergBrain
+    from bot.bot import CyberSwarm
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,7 @@ class ScoutManager:
     """Manages all scouting: Overlord waypoints and drone ground scout.
 
     Attributes:
-        bot:                      ZergBrain reference.
+        bot:                      CyberSwarm reference.
         scout_tag:                Drone scout unit tag (None if unassigned).
         drone_scouting:           Whether drone scout mission is active.
         drone_done:               Whether drone scout has finished.
@@ -64,8 +64,8 @@ class ScoutManager:
         _enemy_third:             Cached enemy-third position.
     """
 
-    def __init__(self, bot: "ZergBrain") -> None:
-        self.bot:                  "ZergBrain"    = bot
+    def __init__(self, bot: "CyberSwarm") -> None:
+        self.bot:                  "CyberSwarm"    = bot
         self.scout_tag:            int | None     = None
         self.drone_scouting:       bool           = False
         self.drone_done:           bool           = False

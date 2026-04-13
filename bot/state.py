@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from sc2.ids.upgrade_id import UpgradeId
 
 if TYPE_CHECKING:
-    from bot.bot import ZergBrain
+    from bot.bot import CyberSwarm
 
 
 # ---------------------------------------------------------------------------
@@ -67,13 +67,13 @@ def format_game_time(game_time_seconds: float) -> str:
     return f"{minutes:02d}:{seconds:02d}"
 
 
-def snapshot(bot: "ZergBrain") -> dict[str, Any]:
+def snapshot(bot: "CyberSwarm") -> dict[str, Any]:
     """Build a JSON-serialisable snapshot of the current game state.
 
     This is the canonical representation passed to the LLM and stored in logs.
 
     Args:
-        bot: The running ``ZergBrain`` instance.
+        bot: The running ``CyberSwarm`` instance.
 
     Returns:
         A flat dictionary with all fields described in the architecture spec.

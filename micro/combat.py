@@ -13,7 +13,7 @@ import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from bot.bot import ZergBrain
+    from bot.bot import CyberSwarm
 
 logger = logging.getLogger(__name__)
 
@@ -22,11 +22,11 @@ class CombatManager:
     """Handles real-time micro for Zerg combat units.
 
     Attributes:
-        bot: Reference to the running ZergBrain instance.
+        bot: Reference to the running CyberSwarm instance.
     """
 
-    def __init__(self, bot: "ZergBrain") -> None:
-        self.bot: "ZergBrain" = bot
+    def __init__(self, bot: "CyberSwarm") -> None:
+        self.bot: "CyberSwarm" = bot
 
     async def on_step(self) -> None:
         """Per-frame combat micro tick.

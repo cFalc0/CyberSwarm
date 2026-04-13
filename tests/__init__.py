@@ -1,1 +1,1 @@
-"""tests — Test suite for zerg-brain."""
+"""tests — Test suite for CyberSwarm."""

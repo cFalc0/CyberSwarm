@@ -21,7 +21,7 @@ import config
 from macro.build_order import get_build_order, BuildStep
 
 if TYPE_CHECKING:
-    from bot.bot import ZergBrain
+    from bot.bot import CyberSwarm
 
 logger = logging.getLogger(__name__)
 
@@ -30,13 +30,13 @@ class OpenerManager:
     """Executes the configured opening build order step-by-step.
 
     Attributes:
-        bot:        Reference to the main ZergBrain instance.
+        bot:        Reference to the main CyberSwarm instance.
         steps:      Remaining build-order steps to execute.
         done:       True when every step has been issued.
     """
 
-    def __init__(self, bot: "ZergBrain") -> None:
-        self.bot:   "ZergBrain"      = bot
+    def __init__(self, bot: "CyberSwarm") -> None:
+        self.bot:   "CyberSwarm"      = bot
         self.steps: list[BuildStep]  = list(get_build_order(config.BUILD_MODE))
         self.done:  bool             = False
 

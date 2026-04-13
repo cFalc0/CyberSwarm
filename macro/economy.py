@@ -24,7 +24,7 @@ from sc2.ids.ability_id import AbilityId
 from bot.state import get_phase
 
 if TYPE_CHECKING:
-    from bot.bot import ZergBrain
+    from bot.bot import CyberSwarm
 
 logger = logging.getLogger(__name__)
 
@@ -46,11 +46,11 @@ class EconomyManager:
     """Manages worker production, supply, gas, tech, upgrades, and light army.
 
     Attributes:
-        bot: Reference to the running ZergBrain instance.
+        bot: Reference to the running CyberSwarm instance.
     """
 
-    def __init__(self, bot: "ZergBrain") -> None:
-        self.bot: "ZergBrain" = bot
+    def __init__(self, bot: "CyberSwarm") -> None:
+        self.bot: "CyberSwarm" = bot
 
     # ------------------------------------------------------------------
     # Public API

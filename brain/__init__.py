@@ -1,1 +1,1 @@
-"""brain — Ollama LLM integration for zerg-brain."""
+"""brain — Ollama LLM integration for CyberSwarm."""

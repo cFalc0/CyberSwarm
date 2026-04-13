@@ -4,7 +4,7 @@ tests/test_ollama_live.py — Live connectivity test for the Ollama integration.
 Runs WITHOUT StarCraft II.  Sends a synthetic game state to Ollama and
 prints the raw reply, the parsed Decision, and the round-trip latency.
 
-Usage (from the zerg-brain/ directory):
+Usage (from the CyberSwarm/ directory):
     python tests/test_ollama_live.py
 """
 

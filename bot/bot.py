@@ -1,5 +1,5 @@
 """
-bot/bot.py — Main ZergBrain class.
+bot/bot.py — Main CyberSwarm class.
 
 Inherits from sc2.BotAI and wires together every subsystem:
   - macro:    opener + build order + economy
@@ -30,7 +30,7 @@ import config
 logger = logging.getLogger(__name__)
 
 
-class ZergBrain(BotAI):
+class CyberSwarm(BotAI):
     """Top-level Zerg bot that coordinates all subsystems.
 
     Attributes:
@@ -66,7 +66,7 @@ class ZergBrain(BotAI):
         self._step_counter: int = 0
 
         logger.info(
-            "ZergBrain started | map=%s | build_mode=%s",
+            "CyberSwarm started | map=%s | build_mode=%s",
             self.game_info.map_name,
             self.build_mode,
         )

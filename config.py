@@ -1,5 +1,5 @@
 """
-config.py — Global configuration for zerg-brain.
+config.py — Global configuration for CyberSwarm.
 
 Centralises every tuneable constant so run.py and all modules
 import from one place.  Change BUILD_MODE here to switch strategies
@@ -39,7 +39,7 @@ REALTIME: bool     = True         # True → game runs at human speed
 BUILD_MODE: str = "zvx_opener"    # "zvx_opener" | "yolo_ling_flood"
 
 # ---------------------------------------------------------------------------
-# Logging — absolute paths so logs always go inside zerg-brain/data/
+# Logging — absolute paths so logs always go inside CyberSwarm/data/
 # ---------------------------------------------------------------------------
 LOG_DIR: str   = os.path.join(_BASE_DIR, "data", "logs")
 STATS_DIR: str = os.path.join(_BASE_DIR, "data", "stats")
