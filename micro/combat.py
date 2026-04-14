@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 _ATTACK_THRESHOLD: dict[str, int] = {
     "early": 999,   # never self-initiate in early game
     "mid":   20,    # ≈ 20 lings  or  10 mutas  or  mixed
-    "late":  12,    # smaller army is acceptable in late — tech compensates
+    "late":  20,    # same bar in late — min_lings=36 ensures we always hit it
 }
 
 # Enemy unit within this radius of a hatchery triggers full defense rally
@@ -107,9 +107,9 @@ class CombatManager:
             logger.info("Defense mode activated — rallying to %s", threat_point)
             self._defending = True
 
-        # Rally on cooldown to avoid order spam
+        # Rally on cooldown to avoid order spam — include queens for base defense
         if self.bot.time - self._last_order_time >= _ORDER_COOLDOWN_SECS:
-            for unit in self._get_army():
+            for unit in self._get_army(include_queens=True):
                 unit.attack(threat_point)
             self._last_order_time = self.bot.time
 
@@ -165,13 +165,21 @@ class CombatManager:
     # Helpers
     # ------------------------------------------------------------------
 
-    def _get_army(self):
-        """Return all combat units as a single collection."""
-        return (
+    def _get_army(self, include_queens: bool = False):
+        """Return all combat units as a single collection.
+
+        Args:
+            include_queens: When True, queens are included (used for base
+                            defence only — queens should not leave the base).
+        """
+        units = (
             self.bot.units(UnitTypeId.ZERGLING)
             | self.bot.units(UnitTypeId.MUTALISK)
             | self.bot.units(UnitTypeId.ULTRALISK)
         )
+        if include_queens:
+            units = units | self.bot.units(UnitTypeId.QUEEN)
+        return units
 
     def _get_attack_target(self) -> Point2 | None:
         """Pick the best attack target.

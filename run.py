@@ -28,7 +28,9 @@ def _setup_logging() -> None:
     fmt = "%(asctime)s [%(levelname)s] %(name)s — %(message)s"
     datefmt = "%H:%M:%S"
 
-    handler = logging.StreamHandler(sys.stdout)
+    # Force UTF-8 on Windows (default is cp1252, which can't encode → etc.)
+    stream = open(sys.stdout.fileno(), mode="w", encoding="utf-8", buffering=1, closefd=False)
+    handler = logging.StreamHandler(stream)
     handler.setFormatter(logging.Formatter(fmt, datefmt=datefmt))
 
     # Our modules: INFO level

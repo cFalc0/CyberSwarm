@@ -2,8 +2,8 @@
 bot/scout.py — Scouting management: Overlord routes + drone ground scout.
 
 Overlord routing (Zerg doctrine):
-  OL1 → own natural first (detect cannon/proxy rushes) → enemy natural
-  OL2 → enemy third base / back of enemy main (tech + army scouting)
+  OL1 -> own natural first (detect cannon/proxy rushes) -> enemy natural
+  OL2 -> enemy third base / back of enemy main (tech + army scouting)
 
 Drone scout dispatched post-Spawning Pool to identify enemy race.
 
@@ -126,7 +126,7 @@ class ScoutManager:
     async def _route_overlords(self) -> None:
         """Issue and update Overlord waypoints according to Zerg doctrine.
 
-        OL1: own natural (cannon-rush check) → enemy natural (expansion timing).
+        OL1: own natural (cannon-rush check) -> enemy natural (expansion timing).
         OL2: enemy third / enemy main back   (tech + army composition scouting).
         """
         overlords = self.bot.units(UnitTypeId.OVERLORD).sorted(lambda u: u.tag)
@@ -139,7 +139,7 @@ class ScoutManager:
                     self._ol1_reached_natural = True
                     if self._enemy_natural:
                         ol1.move(self._enemy_natural)
-                        logger.info("OL1 at own natural → redirecting to enemy natural %s", self._enemy_natural)
+                        logger.info("OL1 at own natural -> redirecting to enemy natural %s", self._enemy_natural)
             return
 
         if self._ol_routes_set:
@@ -152,13 +152,13 @@ class ScoutManager:
         # OL1: own natural first
         ol1 = overlords[0]
         ol1.move(self._own_natural)
-        logger.info("OL1 → own natural %s", self._own_natural)
+        logger.info("OL1 -> own natural %s", self._own_natural)
 
         # OL2: enemy third (or enemy main back if third unknown)
         ol2 = overlords[1]
         target = self._enemy_third if self._enemy_third else self.bot.enemy_start_locations[0]
         ol2.move(target)
-        logger.info("OL2 → enemy third/main %s", target)
+        logger.info("OL2 -> enemy third/main %s", target)
 
         self._ol_routes_set = True
 
@@ -170,9 +170,9 @@ class ScoutManager:
         """Assign overlords #3+ to expansion locations for map vision.
 
         Doctrine:
-          OL1 → own natural → enemy natural        (handled by _route_overlords)
-          OL2 → enemy third / back of main         (handled by _route_overlords)
-          OL3+ → our own expansions in order, then map watch positions
+          OL1 -> own natural -> enemy natural        (handled by _route_overlords)
+          OL2 -> enemy third / back of main         (handled by _route_overlords)
+          OL3+ -> our own expansions in order, then map watch positions
 
         This gives drop detection on every base and creep-highway coverage.
         Only moves idle overlords to avoid interrupting OL1/OL2 routes.
@@ -203,7 +203,7 @@ class ScoutManager:
                 if ol.distance_to(target) > 8:
                     ol.move(target)
                     logger.debug(
-                        "OL%d → watch position %s (drop defense)", i + 3, target
+                        "OL%d -> watch position %s (drop defense)", i + 3, target
                     )
 
     # ------------------------------------------------------------------
