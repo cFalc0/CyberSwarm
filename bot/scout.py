@@ -103,6 +103,7 @@ class ScoutManager:
         if self._own_natural is not None:
             return
         if not self.bot.expansion_locations:
+            logger.debug("expansion_locations not yet available — deferring OL routes")
             return
 
         all_locs = list(self.bot.expansion_locations.keys())

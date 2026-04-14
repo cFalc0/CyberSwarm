@@ -150,6 +150,9 @@ class OpenerManager:
             return True
 
         if uid == UnitTypeId.QUEEN:
+            # Pool must be READY — without it train() silently fails in SC2
+            if not self.bot.structures(UnitTypeId.SPAWNINGPOOL).ready.exists:
+                return False
             hatch = (
                 self.bot.structures(UnitTypeId.HATCHERY).ready
                 | self.bot.structures(UnitTypeId.LAIR).ready
@@ -157,12 +160,22 @@ class OpenerManager:
             )
             if not hatch:
                 return False
+            # Skip if economy already covered this slot (avoids 3-queen overshoot)
+            queens_total = (
+                self.bot.units(UnitTypeId.QUEEN).amount
+                + self.bot.already_pending(UnitTypeId.QUEEN)
+            )
+            if queens_total >= hatch.amount:
+                return True  # already enough — consider step done
             if not self.bot.can_afford(UnitTypeId.QUEEN):
                 return False
             hatch.first.train(UnitTypeId.QUEEN)
             return True
 
         if uid == UnitTypeId.ZERGLING:
+            # Pool must be READY — zerglings require spawning pool
+            if not self.bot.structures(UnitTypeId.SPAWNINGPOOL).ready.exists:
+                return False
             if not self.bot.can_afford(UnitTypeId.ZERGLING):
                 return False
             self.bot.train(UnitTypeId.ZERGLING)

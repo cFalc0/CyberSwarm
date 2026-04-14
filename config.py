@@ -31,7 +31,7 @@ LLM_INTERVAL: dict[str, int] = {
 # ---------------------------------------------------------------------------
 OPPONENT_RACE: str = "Random"     # "Terran" | "Zerg" | "Protoss" | "Random"
 DIFFICULTY: str    = "VeryHard"   # SC2 AI difficulty string
-REALTIME: bool     = True         # True → game runs at human speed
+REALTIME: bool     = False        # True → game runs at human speed
 
 # ---------------------------------------------------------------------------
 # Build / strategy selection
