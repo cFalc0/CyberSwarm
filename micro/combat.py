@@ -124,14 +124,20 @@ class CombatManager:
         phase     = get_phase(self.bot.time)
         threshold = _ATTACK_THRESHOLD[phase]
 
-        # Consult the strategy dispatcher — "rush" lowers the bar
+        # Consult the strategy dispatcher — "rush" lowers the bar.
+        # In ZvZ, skip the halving: premature attacks with 16 lings lose the
+        # fight and leave the base open to a counter.
+        is_zvz = getattr(self.bot, "enemy_race", "Unknown") == "Zerg"
         last_decision = getattr(self.bot._dispatcher, "_last_decision", None)
-        if last_decision is not None and last_decision.decision == "rush":
+        if not is_zvz and last_decision is not None and last_decision.decision == "rush":
             threshold = max(6, threshold // 2)
 
         # Compute weighted army value
         army_value = (
             self.bot.units(UnitTypeId.ZERGLING).amount
+            + self.bot.units(UnitTypeId.BANELING).amount
+            + self.bot.units(UnitTypeId.ROACH).amount * 2
+            + self.bot.units(UnitTypeId.RAVAGER).amount * 3
             + self.bot.units(UnitTypeId.MUTALISK).amount * 2
             + self.bot.units(UnitTypeId.ULTRALISK).amount * 4
         )
@@ -174,6 +180,9 @@ class CombatManager:
         """
         units = (
             self.bot.units(UnitTypeId.ZERGLING)
+            | self.bot.units(UnitTypeId.BANELING)
+            | self.bot.units(UnitTypeId.ROACH)
+            | self.bot.units(UnitTypeId.RAVAGER)
             | self.bot.units(UnitTypeId.MUTALISK)
             | self.bot.units(UnitTypeId.ULTRALISK)
         )

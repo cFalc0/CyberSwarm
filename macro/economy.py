@@ -91,8 +91,12 @@ class EconomyManager:
         await self._manage_expansion()
         await self._manage_queens()
         await self._manage_tech_buildings()
-        self._manage_upgrades()
-        await self._manage_army()
+
+        # ZvZ: upgrades and army are handled by ZvZManager (see bot.py).
+        # Generic upgrades and army only run in non-ZvZ matchups.
+        if getattr(self.bot, "enemy_race", "Unknown") != "Zerg":
+            self._manage_upgrades()
+            await self._manage_army()
 
     # ------------------------------------------------------------------
     # Supply
@@ -438,7 +442,7 @@ class EconomyManager:
                 logger.info("Building Evolution Chamber (%d/2)", evo_count + 1)
                 return
 
-        # --- Spire ---
+        # --- Spire (skipped in ZvZ — Roach/Ravager replaces Muta tech) ---
         has_spire = (
             self.bot.structures(UnitTypeId.SPIRE).exists
             or self.bot.structures(UnitTypeId.GREATERSPIRE).exists
@@ -447,7 +451,8 @@ class EconomyManager:
             self.bot.structures(UnitTypeId.LAIR).ready.exists
             or self.bot.structures(UnitTypeId.HIVE).ready.exists
         )
-        if lair_ready and not has_spire and not self._tech_on_cooldown(UnitTypeId.SPIRE):
+        is_zvz = getattr(self.bot, "enemy_race", "Unknown") == "Zerg"
+        if lair_ready and not has_spire and not is_zvz and not self._tech_on_cooldown(UnitTypeId.SPIRE):
             if self.bot.can_afford(UnitTypeId.SPIRE):
                 await self.bot.build(UnitTypeId.SPIRE, near=self.bot.start_location)
                 self._mark_tech_ordered(UnitTypeId.SPIRE)
