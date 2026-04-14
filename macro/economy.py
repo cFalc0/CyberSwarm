@@ -39,7 +39,7 @@ OVERLORD_BUFFER:           int = 10  # build Overlord when supply_left ≤ this
 OPENER_MINERAL_FLOOR:      int = 200
 
 # Minimum lings to keep for base defense by phase
-MIN_LINGS: dict[str, int] = {"early": 6, "mid": 16, "late": 36}
+MIN_LINGS: dict[str, int] = {"early": 6, "mid": 20, "late": 36}
 
 # Maximum mutas to produce (gas-intensive — cap to keep drones funded)
 MAX_MUTAS: int = 24
@@ -59,6 +59,7 @@ class EconomyManager:
         # it doesn't detect the drone while it's walking to the build site.
         self._last_extractor_time:  float = -20.0
         self._last_hatchery_time:   float = -60.0
+        self._last_queen_time:      float = -30.0
         self._tech_build_times:     dict[UnitTypeId, float] = {}
 
     # ------------------------------------------------------------------
@@ -271,9 +272,20 @@ class EconomyManager:
         if not self.bot.can_afford(UnitTypeId.QUEEN):
             return
 
+        # already_pending(QUEEN) is unreliable — the pending count lags by
+        # several frames while the hatchery starts training.  Without a cooldown
+        # the bot fires multiple train() calls in the same "window" and produces
+        # 3-4 queens simultaneously for a 2-base setup.  40 s is slightly longer
+        # than the queen hatch time (~36 game-seconds), so by the time the
+        # cooldown expires the previous queen will be visible as an existing unit.
+        _QUEEN_COOLDOWN = 40.0
+        if self.bot.time - self._last_queen_time < _QUEEN_COOLDOWN:
+            return
+
         # Train from the hatchery with the most available energy
         hatch = max(hatcheries, key=lambda h: h.energy)
         hatch.train(UnitTypeId.QUEEN)
+        self._last_queen_time = self.bot.time
         logger.info(
             "Training Queen at %s (queens=%d, bases=%d)",
             hatch.position, queens_total + 1, base_count,
@@ -411,7 +423,7 @@ class EconomyManager:
         # --- Infestation Pit (Hive prerequisite) ---
         has_inf_pit = self.bot.structures(UnitTypeId.INFESTATIONPIT).exists
         if lair_ready and not has_inf_pit and base_count >= 4:
-            if not self._tech_on_cooldown(UnitTypeId.INFESTATIONPIT):
+            if not self._tech_on_cooldown(UnitTypeId.INFESTATIONPIT, cooldown=180.0):
                 if self.bot.can_afford(UnitTypeId.INFESTATIONPIT):
                     await self.bot.build(
                         UnitTypeId.INFESTATIONPIT,
@@ -464,7 +476,13 @@ class EconomyManager:
         # 1. Metabolic Boost — absolute first priority once pool + gas ready
         if UpgradeId.ZERGLINGMOVEMENTSPEED not in upgrades:
             if self.bot.already_pending_upgrade(UpgradeId.ZERGLINGMOVEMENTSPEED) == 0:
+                affordable = self.bot.minerals >= 100 and self.bot.vespene >= 100
                 self.bot.research(UpgradeId.ZERGLINGMOVEMENTSPEED)
+                if affordable:
+                    logger.info(
+                        "Metabolic Boost research started (%.0fs | min=%d gas=%d)",
+                        self.bot.time, self.bot.minerals, self.bot.vespene,
+                    )
                 return
 
         evo_chambers = self.bot.structures(UnitTypeId.EVOLUTIONCHAMBER).ready.idle
