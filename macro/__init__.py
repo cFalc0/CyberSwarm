@@ -1,1 +1,1 @@
-"""macro — Build-order and economy management for zerg-brain."""
+"""macro — Build-order and economy management for CyberSwarm."""

@@ -25,7 +25,7 @@ from brain.client import OllamaClient
 from brain.parser import parse_llm_response
 
 if TYPE_CHECKING:
-    from bot.bot import ZergBrain
+    from bot.bot import CyberSwarm
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +37,7 @@ class Dispatcher:
     """Orchestrates tree → LLM decision pipeline with throttled logging.
 
     Attributes:
-        bot:                  ZergBrain reference.
+        bot:                  CyberSwarm reference.
         _client:              Shared OllamaClient instance.
         _last_llm_time:       Wall-clock time of last LLM call.
         _last_decision:       Most recent Decision object.
@@ -46,8 +46,8 @@ class Dispatcher:
         _log_buffer:          Decision dicts pending flush to disk.
     """
 
-    def __init__(self, bot: "ZergBrain") -> None:
-        self.bot:                 "ZergBrain"        = bot
+    def __init__(self, bot: "CyberSwarm") -> None:
+        self.bot:                 "CyberSwarm"        = bot
         self._client:             OllamaClient       = OllamaClient()
         self._last_llm_time:      float              = 0.0
         self._last_decision:      Decision | None    = None

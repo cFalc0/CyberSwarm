@@ -24,7 +24,7 @@ from sc2.ids.ability_id import AbilityId
 from bot.state import get_phase
 
 if TYPE_CHECKING:
-    from bot.bot import ZergBrain
+    from bot.bot import CyberSwarm
 
 logger = logging.getLogger(__name__)
 
@@ -33,24 +33,46 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 MAX_WORKERS_PER_BASE:      int = 16
 GAS_WORKERS_PER_EXTRACTOR: int = 3
-OVERLORD_BUFFER:           int = 4   # build Overlord when supply_left ≤ this
+OVERLORD_BUFFER:           int = 10  # build Overlord when supply_left ≤ this
+# Mineral floor reserved for opener build steps while opener is still active.
+# Prevents drone training from starving Pool (200) / Hatchery (300) production.
+OPENER_MINERAL_FLOOR:      int = 200
 
 # Minimum lings to keep for base defense by phase
-MIN_LINGS: dict[str, int] = {"early": 6, "mid": 12, "late": 20}
+MIN_LINGS: dict[str, int] = {"early": 6, "mid": 20, "late": 36}
 
 # Maximum mutas to produce (gas-intensive — cap to keep drones funded)
-MAX_MUTAS: int = 12
+MAX_MUTAS: int = 24
 
 
 class EconomyManager:
     """Manages worker production, supply, gas, tech, upgrades, and light army.
 
     Attributes:
-        bot: Reference to the running ZergBrain instance.
+        bot: Reference to the running CyberSwarm instance.
     """
 
-    def __init__(self, bot: "ZergBrain") -> None:
-        self.bot: "ZergBrain" = bot
+    def __init__(self, bot: "CyberSwarm") -> None:
+        self.bot:                "CyberSwarm" = bot
+        # Per-type cooldowns: track last time a build order was issued.
+        # already_pending() for structures is unreliable in burnysc2 —
+        # it doesn't detect the drone while it's walking to the build site.
+        self._last_extractor_time:  float = -20.0
+        self._last_hatchery_time:   float = -60.0
+        self._last_queen_time:      float = -30.0
+        self._tech_build_times:     dict[UnitTypeId, float] = {}
+
+    # ------------------------------------------------------------------
+    # Cooldown helpers
+    # ------------------------------------------------------------------
+
+    def _tech_on_cooldown(self, uid: UnitTypeId, cooldown: float = 30.0) -> bool:
+        """Return True if a build order for uid was issued within the last
+        ``cooldown`` seconds (prevents duplicate structures)."""
+        return self.bot.time - self._tech_build_times.get(uid, -cooldown) < cooldown
+
+    def _mark_tech_ordered(self, uid: UnitTypeId) -> None:
+        self._tech_build_times[uid] = self.bot.time
 
     # ------------------------------------------------------------------
     # Public API
@@ -61,6 +83,8 @@ class EconomyManager:
         await self._manage_supply()
         await self._manage_workers()
         await self._manage_gas()
+        await self._manage_expansion()
+        await self._manage_queens()
         await self._manage_tech_buildings()
         self._manage_upgrades()
         await self._manage_army()
@@ -70,11 +94,24 @@ class EconomyManager:
     # ------------------------------------------------------------------
 
     async def _manage_supply(self) -> None:
-        """Build Overlords proactively to avoid supply blocks."""
+        """Build Overlords proactively to avoid supply blocks.
+
+        Allows up to 2 overlords in flight simultaneously when supply is
+        critically low (supply_left ≤ 2) — necessary because queen inject
+        can consume 4+ supply in a single burst, faster than one overlord
+        can replenish.
+        """
         if self.bot.supply_cap >= 200:
             return
         supply_left = self.bot.supply_cap - self.bot.supply_used
         if supply_left <= OVERLORD_BUFFER:
+            pending = self.bot.already_pending(UnitTypeId.OVERLORD)
+            if pending >= 3:
+                return  # 3 in flight is enough for any burst
+            if pending >= 2 and supply_left > 2:
+                return  # 2 pending is fine unless critically blocked
+            if pending >= 1 and supply_left > 4:
+                return  # 1 pending ok when supply isn't too tight
             if self.bot.can_afford(UnitTypeId.OVERLORD):
                 self.bot.train(UnitTypeId.OVERLORD)
 
@@ -87,7 +124,41 @@ class EconomyManager:
 
         Doctrine: drone until 3 bases are saturated; never sacrifice all
         supply to army — always leave room for drones.
+
+        While the opener is still active, hold off training drones when
+        minerals are below OPENER_MINERAL_FLOOR.  This ensures expensive
+        opener steps (Spawning Pool=200, Hatchery=300) are never starved
+        by continuous drone spending.
         """
+        if not self.bot._opener.done and self.bot.minerals < OPENER_MINERAL_FLOOR:
+            return
+
+        # After opener, reserve minerals for Metabolic Boost if it hasn't started.
+        # Without this, worker training continuously drains minerals to 0 and the
+        # research (100 min + 100 gas) can never accumulate enough to fire.
+        metabolic_started = (
+            UpgradeId.ZERGLINGMOVEMENTSPEED in self.bot.state.upgrades
+            or self.bot.already_pending_upgrade(UpgradeId.ZERGLINGMOVEMENTSPEED) > 0
+        )
+        if not metabolic_started and self.bot.vespene >= 100 and self.bot.minerals < 150:
+            return  # save minerals for the 100-min research cost
+
+        # Reserve minerals for Mutalisks when Spire is ready and gas is available.
+        # Without this reservation, ling/drone training drains minerals to 0 every tick,
+        # and mutas (100 min + 100 gas) can never be afforded — causing gas to float to
+        # thousands while the army stays as slow lings.
+        phase = get_phase(self.bot.time)
+        spire_ready = self.bot.structures(UnitTypeId.SPIRE).ready.exists
+        mutas_total = (
+            self.bot.units(UnitTypeId.MUTALISK).amount
+            + self.bot.already_pending(UnitTypeId.MUTALISK)
+        )
+        if (spire_ready and phase in ("mid", "late")
+                and mutas_total < MAX_MUTAS
+                and self.bot.vespene >= 100
+                and self.bot.minerals < 150):
+            return  # save minerals for muta production (100 min + 100 gas)
+
         current_workers = self.bot.workers.amount
         hatcheries = (
             self.bot.structures(UnitTypeId.HATCHERY).ready
@@ -101,35 +172,174 @@ class EconomyManager:
                 self.bot.train(UnitTypeId.DRONE)
 
     # ------------------------------------------------------------------
+    # Expansion
+    # ------------------------------------------------------------------
+
+    async def _manage_expansion(self) -> None:
+        """Build new hatcheries based on saturation and Artosis +1 doctrine.
+
+        Triggers:
+          1. Saturation  — drones ≥ 85 % of current ideal capacity.
+          2. Artosis     — we have ≤ enemy base count (always want +1).
+
+        Caps by phase: early=2, mid=4, late=6 (hard ceiling).
+        Does not build if a hatchery is already pending (includes morphing).
+        """
+        phase = get_phase(self.bot.time)
+        max_bases = {"early": 2, "mid": 4, "late": 6}[phase]
+
+        hatcheries = (
+            self.bot.structures(UnitTypeId.HATCHERY)
+            | self.bot.structures(UnitTypeId.LAIR)
+            | self.bot.structures(UnitTypeId.HIVE)
+        )
+        base_count = hatcheries.amount
+
+        if base_count >= max_bases:
+            return
+
+        # Avoid queuing a second hatchery while one is already being built.
+        # already_pending(HATCHERY) is unreliable while the drone is walking to
+        # the build site, so use a 60-second timestamp cooldown as a fallback.
+        if self.bot.already_pending(UnitTypeId.HATCHERY):
+            return
+        if self.bot.time - self._last_hatchery_time < 60.0:
+            return
+
+        # Trigger 1: saturation
+        ideal_drones = base_count * MAX_WORKERS_PER_BASE
+        saturated = ideal_drones > 0 and self.bot.workers.amount >= ideal_drones * 0.85
+
+        # Trigger 2: Artosis +1 doctrine
+        enemy_bases  = getattr(self.bot, "enemy_expansion_count", 1)
+        need_artosis = base_count <= enemy_bases
+
+        if not (saturated or need_artosis):
+            return
+
+        if not self.bot.can_afford(UnitTypeId.HATCHERY):
+            return
+
+        location = await self.bot.get_next_expansion()
+        if location is None:
+            logger.warning("No expansion location found — skipping expand")
+            return
+
+        await self.bot.build(UnitTypeId.HATCHERY, near=location)
+        self._last_hatchery_time = self.bot.time
+        pct = int(self.bot.workers.amount / ideal_drones * 100) if ideal_drones else 0
+        logger.info(
+            "Expanding to %s | base_count=%d->%d | sat=%d%% | enemy_bases=%d",
+            location, base_count, base_count + 1, pct, enemy_bases,
+        )
+
+    # ------------------------------------------------------------------
+    # Queens
+    # ------------------------------------------------------------------
+
+    async def _manage_queens(self) -> None:
+        """Ensure one queen per hatchery/lair/hive is being produced.
+
+        Trains a new queen whenever:
+          - There are fewer queens (alive + pending) than bases.
+          - A spawning pool and at least one hatchery are ready.
+          - We can afford a queen.
+
+        Queens are trained from the hatchery with the most energy (likely
+        idle and ready to inject).
+        """
+        pool_exists = self.bot.structures(UnitTypeId.SPAWNINGPOOL).ready.exists
+        if not pool_exists:
+            return
+
+        hatcheries = (
+            self.bot.structures(UnitTypeId.HATCHERY).ready
+            | self.bot.structures(UnitTypeId.LAIR).ready
+            | self.bot.structures(UnitTypeId.HIVE).ready
+        )
+        if not hatcheries:
+            return
+
+        base_count    = hatcheries.amount
+        queens_total  = (
+            self.bot.units(UnitTypeId.QUEEN).amount
+            + self.bot.already_pending(UnitTypeId.QUEEN)
+        )
+
+        if queens_total >= base_count:
+            return
+
+        if not self.bot.can_afford(UnitTypeId.QUEEN):
+            return
+
+        # already_pending(QUEEN) is unreliable — the pending count lags by
+        # several frames while the hatchery starts training.  Without a cooldown
+        # the bot fires multiple train() calls in the same "window" and produces
+        # 3-4 queens simultaneously for a 2-base setup.  40 s is slightly longer
+        # than the queen hatch time (~36 game-seconds), so by the time the
+        # cooldown expires the previous queen will be visible as an existing unit.
+        _QUEEN_COOLDOWN = 40.0
+        if self.bot.time - self._last_queen_time < _QUEEN_COOLDOWN:
+            return
+
+        # Train from the hatchery with the most available energy
+        hatch = max(hatcheries, key=lambda h: h.energy)
+        hatch.train(UnitTypeId.QUEEN)
+        self._last_queen_time = self.bot.time
+        logger.info(
+            "Training Queen at %s (queens=%d, bases=%d)",
+            hatch.position, queens_total + 1, base_count,
+        )
+
+    # ------------------------------------------------------------------
     # Gas
     # ------------------------------------------------------------------
 
     async def _manage_gas(self) -> None:
         """Build extractors and keep them staffed.
 
-        Gas priority: one extractor per base once Spawning Pool exists,
-        so Metabolic Boost can be researched immediately.
+        Gas cap by phase prevents over-extracting early:
+          early → 1 extractor total  (enough for Metabolic Boost)
+          mid   → 2 extractors       (main + natural geyser)
+          late  → all geysers
+
+        Limiting early gas means fewer drones pulled off minerals while
+        Metabolic Boost research is in progress.
         """
         pool_exists = self.bot.structures(UnitTypeId.SPAWNINGPOOL).exists
         if not pool_exists:
             return
 
-        # Build extractors near each hatchery that doesn't have one yet
-        hatcheries = (
-            self.bot.structures(UnitTypeId.HATCHERY).ready
-            | self.bot.structures(UnitTypeId.LAIR).ready
-            | self.bot.structures(UnitTypeId.HIVE).ready
-        )
-        for hatch in hatcheries:
-            geysers_nearby = self.bot.vespene_geyser.closer_than(10, hatch)
-            for geyser in geysers_nearby:
-                # Skip if extractor already exists on this geyser
-                if self.bot.gas_buildings.closer_than(2, geyser).exists:
-                    continue
-                if self.bot.can_afford(UnitTypeId.EXTRACTOR):
-                    await self.bot.build(UnitTypeId.EXTRACTOR, geyser)
-                    logger.info("Building Extractor near %s", hatch.position)
-                    return  # one at a time
+        phase = get_phase(self.bot.time)
+        max_extractors = {"early": 1, "mid": 2, "late": 999}[phase]
+
+        # Count built + pending extractors (drone may be walking to geyser but
+        # the structure hasn't appeared in gas_buildings yet)
+        current_count = self.bot.gas_buildings.amount + self.bot.already_pending(UnitTypeId.EXTRACTOR)
+
+        # Cooldown prevents spam while a drone is walking to the geyser —
+        # already_pending(EXTRACTOR) is unreliable before the foundation appears.
+        if current_count < max_extractors:
+            _EXTRACTOR_COOLDOWN = 30.0  # seconds; covers drone walk + build start
+            if self.bot.time - self._last_extractor_time >= _EXTRACTOR_COOLDOWN:
+                hatcheries = (
+                    self.bot.structures(UnitTypeId.HATCHERY).ready
+                    | self.bot.structures(UnitTypeId.LAIR).ready
+                    | self.bot.structures(UnitTypeId.HIVE).ready
+                )
+                for hatch in hatcheries:
+                    geysers_nearby = self.bot.vespene_geyser.closer_than(12, hatch)
+                    for geyser in geysers_nearby:
+                        if self.bot.gas_buildings.closer_than(2, geyser).exists:
+                            continue
+                        if self.bot.can_afford(UnitTypeId.EXTRACTOR):
+                            await self.bot.build(UnitTypeId.EXTRACTOR, geyser)
+                            self._last_extractor_time = self.bot.time
+                            logger.info(
+                                "Building Extractor near %s (phase=%s, count=%d/%d)",
+                                hatch.position, phase, current_count + 1, max_extractors,
+                            )
+                            return  # one at a time
 
         # Staff existing extractors
         for extractor in self.bot.gas_buildings.ready:
@@ -166,23 +376,31 @@ class EconomyManager:
             self.bot.structures(UnitTypeId.LAIR).exists
             or self.bot.structures(UnitTypeId.HIVE).exists
         )
-        if not has_lair_or_hive and metabolic_done and base_count >= 3:
-            if self.bot.can_afford(UnitTypeId.LAIR):
-                hatch = self.bot.structures(UnitTypeId.HATCHERY).ready
-                if hatch:
-                    hatch.first(AbilityId.UPGRADETOLAIR_LAIR)
-                    logger.info("Morphing Hatchery → Lair")
-                    return
+        if not has_lair_or_hive and metabolic_done and base_count >= 2:
+            # 120s cooldown: burnysc2 may not include a morphing Lair in
+            # structures(LAIR) immediately, so the .exists check is unreliable
+            # for the first ~1 observation after the morph command is issued.
+            if not self._tech_on_cooldown(UnitTypeId.LAIR, cooldown=120.0):
+                if self.bot.can_afford(UnitTypeId.LAIR):
+                    hatch = self.bot.structures(UnitTypeId.HATCHERY).ready
+                    if hatch:
+                        hatch.first(AbilityId.UPGRADETOLAIR_LAIR)
+                        self._mark_tech_ordered(UnitTypeId.LAIR)
+                        logger.info("Morphing Hatchery -> Lair")
+                        return
 
         # --- Evolution Chambers (×2 for parallel +1/+1) ---
-        evo_count = self.bot.structures(UnitTypeId.EVOLUTIONCHAMBER).amount
+        # Use cooldown instead of already_pending — burnysc2 doesn't reliably
+        # detect a drone walking to a build site.
+        evo_count  = self.bot.structures(UnitTypeId.EVOLUTIONCHAMBER).amount
         lair_exists = self.bot.structures(UnitTypeId.LAIR).exists or self.bot.structures(UnitTypeId.HIVE).exists
-        if lair_exists and evo_count < 2:
+        if lair_exists and evo_count < 2 and not self._tech_on_cooldown(UnitTypeId.EVOLUTIONCHAMBER):
             if self.bot.can_afford(UnitTypeId.EVOLUTIONCHAMBER):
                 await self.bot.build(
                     UnitTypeId.EVOLUTIONCHAMBER,
                     near=self.bot.start_location,
                 )
+                self._mark_tech_ordered(UnitTypeId.EVOLUTIONCHAMBER)
                 logger.info("Building Evolution Chamber (%d/2)", evo_count + 1)
                 return
 
@@ -195,22 +413,25 @@ class EconomyManager:
             self.bot.structures(UnitTypeId.LAIR).ready.exists
             or self.bot.structures(UnitTypeId.HIVE).ready.exists
         )
-        if lair_ready and not has_spire:
+        if lair_ready and not has_spire and not self._tech_on_cooldown(UnitTypeId.SPIRE):
             if self.bot.can_afford(UnitTypeId.SPIRE):
                 await self.bot.build(UnitTypeId.SPIRE, near=self.bot.start_location)
+                self._mark_tech_ordered(UnitTypeId.SPIRE)
                 logger.info("Building Spire for Mutalisk transition")
                 return
 
         # --- Infestation Pit (Hive prerequisite) ---
         has_inf_pit = self.bot.structures(UnitTypeId.INFESTATIONPIT).exists
         if lair_ready and not has_inf_pit and base_count >= 4:
-            if self.bot.can_afford(UnitTypeId.INFESTATIONPIT):
-                await self.bot.build(
-                    UnitTypeId.INFESTATIONPIT,
-                    near=self.bot.start_location,
-                )
-                logger.info("Building Infestation Pit for Hive transition")
-                return
+            if not self._tech_on_cooldown(UnitTypeId.INFESTATIONPIT, cooldown=180.0):
+                if self.bot.can_afford(UnitTypeId.INFESTATIONPIT):
+                    await self.bot.build(
+                        UnitTypeId.INFESTATIONPIT,
+                        near=self.bot.start_location,
+                    )
+                    self._mark_tech_ordered(UnitTypeId.INFESTATIONPIT)
+                    logger.info("Building Infestation Pit for Hive transition")
+                    return
 
         # --- Hive ---
         has_hive = self.bot.structures(UnitTypeId.HIVE).exists
@@ -221,18 +442,19 @@ class EconomyManager:
                 lair = self.bot.structures(UnitTypeId.LAIR).ready
                 if lair:
                     lair.first(AbilityId.UPGRADETOHIVE_HIVE)
-                    logger.info("Morphing Lair → Hive")
+                    logger.info("Morphing Lair -> Hive")
                     return
 
         # --- Ultralisk Cavern ---
         hive_ready  = self.bot.structures(UnitTypeId.HIVE).ready.exists
         has_ultra_c = self.bot.structures(UnitTypeId.ULTRALISKCAVERN).exists
-        if hive_ready and not has_ultra_c:
+        if hive_ready and not has_ultra_c and not self._tech_on_cooldown(UnitTypeId.ULTRALISKCAVERN):
             if self.bot.can_afford(UnitTypeId.ULTRALISKCAVERN):
                 await self.bot.build(
                     UnitTypeId.ULTRALISKCAVERN,
                     near=self.bot.start_location,
                 )
+                self._mark_tech_ordered(UnitTypeId.ULTRALISKCAVERN)
                 logger.info("Building Ultralisk Cavern")
 
     # ------------------------------------------------------------------
@@ -254,7 +476,13 @@ class EconomyManager:
         # 1. Metabolic Boost — absolute first priority once pool + gas ready
         if UpgradeId.ZERGLINGMOVEMENTSPEED not in upgrades:
             if self.bot.already_pending_upgrade(UpgradeId.ZERGLINGMOVEMENTSPEED) == 0:
+                affordable = self.bot.minerals >= 100 and self.bot.vespene >= 100
                 self.bot.research(UpgradeId.ZERGLINGMOVEMENTSPEED)
+                if affordable:
+                    logger.info(
+                        "Metabolic Boost research started (%.0fs | min=%d gas=%d)",
+                        self.bot.time, self.bot.minerals, self.bot.vespene,
+                    )
                 return
 
         evo_chambers = self.bot.structures(UnitTypeId.EVOLUTIONCHAMBER).ready.idle
@@ -306,8 +534,9 @@ class EconomyManager:
     async def _manage_army(self) -> None:
         """Produce a light army in the background while keeping economy first.
 
-        Doctrine: drones always take priority over army.
-        Only produce combat units when bases are ≥ 80% saturated.
+        Minimum defensive lings (MIN_LINGS) are trained UNCONDITIONALLY —
+        they are the non-negotiable floor.  Extra army beyond that only
+        trains once bases hit 70 % drone saturation.
 
         Army composition:
           Early  → minimum lings for defense only
@@ -318,31 +547,42 @@ class EconomyManager:
         zerglings = self.bot.units(UnitTypeId.ZERGLING).amount
         mutalisks = self.bot.units(UnitTypeId.MUTALISK).amount
 
+        # --- Priority 0: Spend gas on Mutalisks BEFORE training lings ---
+        # Gas floats to thousands when mutas check runs last and minerals are always
+        # 0 (drained by drone/ling production).  Running mutas first means the mineral
+        # reservation in _manage_workers actually pays off: when we have 150 min + gas,
+        # we spend them here on a muta instead of a ling.
+        spire_ready = self.bot.structures(UnitTypeId.SPIRE).ready.exists
+        if spire_ready and phase in ("mid", "late") and mutalisks < MAX_MUTAS:
+            if self.bot.can_afford(UnitTypeId.MUTALISK):
+                self.bot.train(UnitTypeId.MUTALISK)
+                return  # One unit per tick
+
+        min_lings = MIN_LINGS[phase]
+
+        # Always maintain minimum defensive lings — check BEFORE drone gate.
+        # Without this the base has only 4 opener lings and dies to early rushes.
+        if zerglings < min_lings:
+            # Pool must be ready — train() silently fails without it (just a WARNING)
+            if self.bot.structures(UnitTypeId.SPAWNINGPOOL).ready.exists:
+                if self.bot.can_afford(UnitTypeId.ZERGLING):
+                    self.bot.train(UnitTypeId.ZERGLING)
+            return
+
         # --- Drone priority gate ---
-        # Never train army units if drones are below 80% of base saturation.
+        # Beyond the defensive minimum, train army only when bases are
+        # ≥ 70 % saturated (lowered from 80 % to react sooner to tech transitions).
         hatcheries = (
             self.bot.structures(UnitTypeId.HATCHERY).ready
             | self.bot.structures(UnitTypeId.LAIR).ready
             | self.bot.structures(UnitTypeId.HIVE).ready
         )
         ideal_drones = hatcheries.amount * MAX_WORKERS_PER_BASE
-        if self.bot.workers.amount < ideal_drones * 0.80:
+        # In late game lower the drone gate so army doesn't stall for long
+        # stretches while drones slowly fill 4+ bases.
+        gate_pct = 0.60 if phase == "late" else 0.70
+        if self.bot.workers.amount < ideal_drones * gate_pct:
             return  # still droning — economy first
-
-        min_lings = MIN_LINGS[phase]
-
-        # Maintain minimum ling count for defense
-        if zerglings < min_lings:
-            if self.bot.can_afford(UnitTypeId.ZERGLING):
-                self.bot.train(UnitTypeId.ZERGLING)
-            return
-
-        # Mutalisks once Spire is ready — mid/late only
-        spire_ready = self.bot.structures(UnitTypeId.SPIRE).ready.exists
-        if spire_ready and phase in ("mid", "late") and mutalisks < MAX_MUTAS:
-            if self.bot.can_afford(UnitTypeId.MUTALISK):
-                self.bot.train(UnitTypeId.MUTALISK)
-                return
 
         # Ultralisks once Cavern is ready — late game finisher
         ultra_cavern_ready = self.bot.structures(UnitTypeId.ULTRALISKCAVERN).ready.exists

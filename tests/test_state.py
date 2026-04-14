@@ -96,11 +96,22 @@ class TestSnapshot:
         hatch_col.__iter__ = lambda s: iter([])
         hatch_col.__or__  = lambda s, o: s  # merge operator
 
+        # Ensure .ready.exists returns bool (not MagicMock) so json.dumps succeeds
+        hatch_col.ready        = MagicMock()
+        hatch_col.ready.exists = False
+        hatch_col.ready.amount = 2
+        hatch_col.ready.__iter__ = lambda s: iter([])
+        hatch_col.exists = False
+
         bot.structures.return_value = hatch_col
 
-        bot.scouted_units        = ["UnitTypeId.BARRACKS"]
-        bot.enemy_race           = "Terran"
-        bot.enemy_base_location  = {"x": 100.0, "y": 50.0}
+        # bot.state.upgrades must support `x in upgrades` returning a bool
+        bot.state.upgrades = set()
+
+        bot.scouted_units          = ["UnitTypeId.BARRACKS"]
+        bot.enemy_race             = "Terran"
+        bot.enemy_base_location    = {"x": 100.0, "y": 50.0}
+        bot.enemy_expansion_count  = 1
 
         return bot
 

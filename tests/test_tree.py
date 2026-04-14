@@ -24,8 +24,11 @@ def make_state(**overrides) -> dict:
         "supply_cap":          22,
         "drones":              14,
         "zerglings":           0,
+        "mutalisks":           0,
+        "ultralisks":          0,
         "queens":              2,
         "base_count":          2,
+        "enemy_base_count":    1,
         "hatchery_locations":  [],
         "enemy_race":          "Unknown",
         "scouted_units":       [],
@@ -103,12 +106,14 @@ class TestExpandRule:
 
 class TestZvTRule:
     def test_roach_pressure_mid_with_lings(self):
+        # enemy has 2 bases → _rule_artosis_enemy_expanding fires (army_size ≥ 16)
         state = make_state(
             phase="mid",
             enemy_race="Terran",
-            zerglings=14,
+            zerglings=16,
             supply_used=30, supply_cap=40,
             drones=24, base_count=2,
+            enemy_base_count=2,
         )
         d = evaluate(state)
         assert d is not None
@@ -124,11 +129,14 @@ class TestZvTRule:
 
 class TestZvZRule:
     def test_eco_priority_early(self):
+        # drones=10 < 75% of ideal (12) → _rule_drone_undersaturated fires
+        # minerals=200 prevents expand_vs_enemy from triggering
         state = make_state(
             phase="early",
             enemy_race="Zerg",
-            supply_used=14, supply_cap=22,
-            drones=14, base_count=1,
+            supply_used=12, supply_cap=22,
+            drones=10, base_count=1,
+            minerals=200,
         )
         d = evaluate(state)
         assert d is not None

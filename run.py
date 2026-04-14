@@ -1,5 +1,5 @@
 """
-run.py — Entry point for zerg-brain.
+run.py — Entry point for CyberSwarm.
 
 Launches a StarCraft II game against the built-in AI using python-sc2.
 Configuration (race, difficulty, realtime) is read from config.py.
@@ -17,18 +17,20 @@ from sc2.player import Bot, Computer
 from sc2.data import Race, Difficulty
 
 import config
-from bot.bot import ZergBrain
+from bot.bot import CyberSwarm
 
 # ---------------------------------------------------------------------------
-# Logging — show zerg-brain decisions in the terminal, suppress sc2 noise
+# Logging — show CyberSwarm decisions in the terminal, suppress sc2 noise
 # ---------------------------------------------------------------------------
 
 def _setup_logging() -> None:
-    """Configure logging: zerg-brain modules at INFO, sc2 engine at WARNING."""
+    """Configure logging: CyberSwarm modules at INFO, sc2 engine at WARNING."""
     fmt = "%(asctime)s [%(levelname)s] %(name)s — %(message)s"
     datefmt = "%H:%M:%S"
 
-    handler = logging.StreamHandler(sys.stdout)
+    # Force UTF-8 on Windows (default is cp1252, which can't encode → etc.)
+    stream = open(sys.stdout.fileno(), mode="w", encoding="utf-8", buffering=1, closefd=False)
+    handler = logging.StreamHandler(stream)
     handler.setFormatter(logging.Formatter(fmt, datefmt=datefmt))
 
     # Our modules: INFO level
@@ -75,7 +77,7 @@ def main() -> None:
     run_game(
         maps.get("MagannathaAIE"),
         [
-            Bot(Race.Zerg, ZergBrain()),
+            Bot(Race.Zerg, CyberSwarm()),
             Computer(opponent_race, difficulty),
         ],
         realtime=config.REALTIME,
