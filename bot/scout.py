@@ -65,16 +65,22 @@ class ScoutManager:
     """
 
     def __init__(self, bot: "CyberSwarm") -> None:
-        self.bot:                  "CyberSwarm"    = bot
-        self.scout_tag:            int | None     = None
-        self.drone_scouting:       bool           = False
-        self.drone_done:           bool           = False
-        self._ol_routes_set:       bool           = False
-        self._ol1_reached_natural: bool           = False
-        self._enemy_expansions_seen: set[str]     = set()
-        self._own_natural:         Point2 | None  = None
-        self._enemy_natural:       Point2 | None  = None
-        self._enemy_third:         Point2 | None  = None
+        self.bot:                    "CyberSwarm"  = bot
+        self.scout_tag:              int | None    = None
+        self.drone_scouting:         bool          = False
+        self.drone_done:             bool          = False
+        # OL1 routing state
+        self._ol1_route_set:         bool          = False
+        self._ol1_reached_natural:   bool          = False
+        # OL2 routing state
+        self._ol2_route_set:         bool          = False
+        self._ol2_reached_own_third: bool          = False
+        # Expansion positions
+        self._enemy_expansions_seen: set[str]      = set()
+        self._own_natural:           Point2 | None = None
+        self._own_third:             Point2 | None = None
+        self._enemy_natural:         Point2 | None = None
+        self._enemy_third:           Point2 | None = None
 
     # ------------------------------------------------------------------
     # Public tick
@@ -83,9 +89,11 @@ class ScoutManager:
     async def on_step(self) -> None:
         """Tick: update OL routes, spread overlords, track enemy expansions, run drone scout."""
         self._cache_expansion_positions()
+        self._detect_enemy_race()
         await self._route_overlords()
         self._spread_extra_overlords()
         self._update_enemy_expansion_count()
+        self._check_enemy_rush()
 
         spawning_pool_ready = self.bot.structures(UnitTypeId.SPAWNINGPOOL).ready.exists
         if not self.drone_done and spawning_pool_ready:
@@ -111,12 +119,13 @@ class ScoutManager:
         enemy_sorted  = sorted(all_locs, key=lambda p: p.distance_to(self.bot.enemy_start_locations[0]))
 
         self._own_natural   = own_sorted[1]   if len(own_sorted)   > 1 else None
+        self._own_third     = own_sorted[2]   if len(own_sorted)   > 2 else None
         self._enemy_natural = enemy_sorted[1]  if len(enemy_sorted) > 1 else None
         self._enemy_third   = enemy_sorted[2]  if len(enemy_sorted) > 2 else None
 
         logger.info(
-            "Expansion positions cached | own_nat=%s | enemy_nat=%s | enemy_3rd=%s",
-            self._own_natural, self._enemy_natural, self._enemy_third,
+            "Expansion positions cached | own_nat=%s | own_3rd=%s | enemy_nat=%s | enemy_3rd=%s",
+            self._own_natural, self._own_third, self._enemy_natural, self._enemy_third,
         )
 
     # ------------------------------------------------------------------
@@ -126,41 +135,48 @@ class ScoutManager:
     async def _route_overlords(self) -> None:
         """Issue and update Overlord waypoints according to Zerg doctrine.
 
-        OL1: own natural (cannon-rush check) -> enemy natural (expansion timing).
-        OL2: enemy third / enemy main back   (tech + army composition scouting).
+        OL1: own natural → enemy natural (cannon-rush check + expansion timing).
+        OL2: own third   → enemy third   (tech scouting + forward vision).
+
+        OL1 is dispatched as soon as expansion positions are cached — no need
+        to wait for OL2.  OL2 is dispatched once it spawns.  Each receives a
+        follow-up order when it arrives at its first waypoint.
         """
+        if self._own_natural is None:
+            return
+
         overlords = self.bot.units(UnitTypeId.OVERLORD).sorted(lambda u: u.tag)
-
-        # OL1 follow-up: once it reaches own natural, redirect to enemy natural
-        if self._ol_routes_set and not self._ol1_reached_natural:
-            if overlords and self._own_natural:
-                ol1 = overlords[0]
-                if ol1.distance_to(self._own_natural) < 6:
-                    self._ol1_reached_natural = True
-                    if self._enemy_natural:
-                        ol1.move(self._enemy_natural)
-                        logger.info("OL1 at own natural -> redirecting to enemy natural %s", self._enemy_natural)
+        if not overlords:
             return
 
-        if self._ol_routes_set:
-            return  # nothing left to set
-
-        # Need at least 2 overlords before routing
-        if len(overlords) < 2 or self._own_natural is None:
-            return
-
-        # OL1: own natural first
+        # --- OL1: own natural → enemy natural ---
         ol1 = overlords[0]
-        ol1.move(self._own_natural)
-        logger.info("OL1 -> own natural %s", self._own_natural)
+        if not self._ol1_route_set:
+            ol1.move(self._own_natural)
+            self._ol1_route_set = True
+            logger.info("OL1 -> own natural %s", self._own_natural)
+        elif not self._ol1_reached_natural:
+            if ol1.distance_to(self._own_natural) < 6:
+                self._ol1_reached_natural = True
+                if self._enemy_natural:
+                    ol1.move(self._enemy_natural)
+                    logger.info("OL1 at own natural -> enemy natural %s", self._enemy_natural)
 
-        # OL2: enemy third (or enemy main back if third unknown)
+        # --- OL2: own third → enemy third ---
+        if len(overlords) < 2:
+            return
         ol2 = overlords[1]
-        target = self._enemy_third if self._enemy_third else self.bot.enemy_start_locations[0]
-        ol2.move(target)
-        logger.info("OL2 -> enemy third/main %s", target)
-
-        self._ol_routes_set = True
+        if not self._ol2_route_set:
+            target = self._own_third or self._enemy_third or self.bot.enemy_start_locations[0]
+            ol2.move(target)
+            self._ol2_route_set = True
+            logger.info("OL2 -> own third %s", target)
+        elif self._own_third and not self._ol2_reached_own_third:
+            if ol2.distance_to(self._own_third) < 6:
+                self._ol2_reached_own_third = True
+                dest = self._enemy_third or self.bot.enemy_start_locations[0]
+                ol2.move(dest)
+                logger.info("OL2 at own third -> enemy third %s", dest)
 
     # ------------------------------------------------------------------
     # Overlord spreading (OL3+)
@@ -232,6 +248,58 @@ class ScoutManager:
         self.bot.enemy_expansion_count = count + len(self._enemy_expansions_seen)
 
     # ------------------------------------------------------------------
+    # Passive race detection
+    # ------------------------------------------------------------------
+
+    def _detect_enemy_race(self) -> None:
+        """Identify enemy race from ANY visible unit or structure each tick.
+
+        This runs unconditionally so the bot learns the race even when the
+        enemy scouts our base before our drone scout is dispatched.
+        """
+        if self.bot.enemy_race != "Unknown":
+            return
+        for unit in self.bot.enemy_units | self.bot.enemy_structures:
+            uid = unit.type_id
+            if uid in _TERRAN_MARKERS:
+                self.bot.enemy_race = "Terran"
+                logger.info("Enemy race identified: Terran (passive scan)")
+                return
+            if uid in _ZERG_MARKERS:
+                self.bot.enemy_race = "Zerg"
+                logger.info("Enemy race identified: Zerg (passive scan)")
+                return
+            if uid in _PROTOSS_MARKERS:
+                self.bot.enemy_race = "Protoss"
+                logger.info("Enemy race identified: Protoss (passive scan)")
+                return
+
+    def _check_enemy_rush(self) -> None:
+        """Flag bot.enemy_rushing when the enemy natural is visible but empty.
+
+        If we have line-of-sight on the enemy natural position after 2 minutes
+        and see no expansion structure there, the enemy is likely doing a
+        1-base all-in.  Downstream logic (expansion, army) can read this flag.
+        """
+        if self.bot.enemy_rushing:
+            return
+        if self.bot.time < 120:
+            return
+        if self._enemy_natural is None:
+            return
+        if not self.bot.is_visible(self._enemy_natural):
+            return
+        expansion_there = self.bot.enemy_structures.filter(
+            lambda s: s.type_id in _EXPANSION_STRUCTURES
+                      and s.distance_to(self._enemy_natural) < 6
+        )
+        if not expansion_there:
+            self.bot.enemy_rushing = True
+            logger.warning(
+                "Enemy natural empty at %.0fs — flagging rush", self.bot.time
+            )
+
+    # ------------------------------------------------------------------
     # Drone scout
     # ------------------------------------------------------------------
 
@@ -255,23 +323,11 @@ class ScoutManager:
             self.drone_done     = True
             return
 
-        # Collect enemy unit intel
+        # Collect enemy unit intel (race detection handled by _detect_enemy_race)
         for unit in self.bot.enemy_units | self.bot.enemy_structures:
-            uid     = unit.type_id
-            tag_str = str(uid)
+            tag_str = str(unit.type_id)
             if tag_str not in self.bot.scouted_units:
                 self.bot.scouted_units.append(tag_str)
-
-            if self.bot.enemy_race == "Unknown":
-                if uid in _TERRAN_MARKERS:
-                    self.bot.enemy_race = "Terran"
-                    logger.info("Enemy race identified: Terran")
-                elif uid in _ZERG_MARKERS:
-                    self.bot.enemy_race = "Zerg"
-                    logger.info("Enemy race identified: Zerg")
-                elif uid in _PROTOSS_MARKERS:
-                    self.bot.enemy_race = "Protoss"
-                    logger.info("Enemy race identified: Protoss")
 
         # Record enemy base location once scout is close
         if self.bot.enemy_base_location is None:

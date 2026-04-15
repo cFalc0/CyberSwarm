@@ -18,6 +18,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from sc2.ids.unit_typeid import UnitTypeId
+from sc2.ids.ability_id import AbilityId
 from sc2.position import Point2
 
 from bot.state import get_phase
@@ -57,9 +58,10 @@ class CombatManager:
     """
 
     def __init__(self, bot: "CyberSwarm") -> None:
-        self.bot:              "CyberSwarm" = bot
-        self._defending:       bool         = False
-        self._last_order_time: float        = -_ORDER_COOLDOWN_SECS
+        self.bot:              "CyberSwarm"       = bot
+        self._defending:       bool               = False
+        self._last_order_time: float              = -_ORDER_COOLDOWN_SECS
+        self._bile_cooldowns:  dict[int, float]   = {}  # ravager tag → last bile cast time
 
     # ------------------------------------------------------------------
     # Public tick
@@ -67,6 +69,8 @@ class CombatManager:
 
     async def on_step(self) -> None:
         """Per-frame combat tick: defend if threatened, else attack if ready."""
+        self._use_corrosive_bile()
+        self._micro_banelings()
         if await self._defend_if_needed():
             return
         await self._attack_if_ready()
@@ -166,6 +170,86 @@ class CombatManager:
             "Attack — value=%d/%d | target=%s | units=%d",
             army_value, threshold, target, len(idle_army),
         )
+
+    # ------------------------------------------------------------------
+    # Ability micro
+    # ------------------------------------------------------------------
+
+    def _use_corrosive_bile(self) -> None:
+        """Fire Corrosive Bile from ready Ravagers.
+
+        Priority:
+          1. Closest enemy structure in range (high-value target for bile).
+          2. Densest enemy unit cluster in range (maximise splash damage).
+
+        A per-unit cooldown (14 s) prevents spamming the command while the
+        ability is still recharging.
+        """
+        _BILE_COOLDOWN = 14.0
+        _BILE_RANGE    = 9.0
+
+        ravagers = self.bot.units(UnitTypeId.RAVAGER)
+        if not ravagers:
+            return
+
+        for ravager in ravagers:
+            if self.bot.time - self._bile_cooldowns.get(ravager.tag, -_BILE_COOLDOWN) < _BILE_COOLDOWN:
+                continue
+
+            # Priority 1: enemy structure in range
+            structs = self.bot.enemy_structures.closer_than(_BILE_RANGE, ravager)
+            if structs:
+                ravager(AbilityId.EFFECT_CORROSIVEBILE, structs.closest_to(ravager).position)
+                self._bile_cooldowns[ravager.tag] = self.bot.time
+                continue
+
+            # Priority 2: densest enemy unit cluster
+            enemies = self.bot.enemy_units.closer_than(_BILE_RANGE, ravager)
+            if not enemies:
+                continue
+            best_pos   = None
+            best_count = 0
+            for enemy in enemies:
+                count = self.bot.enemy_units.closer_than(2.5, enemy).amount
+                if count > best_count:
+                    best_count = count
+                    best_pos   = enemy.position
+            if best_pos:
+                ravager(AbilityId.EFFECT_CORROSIVEBILE, best_pos)
+                self._bile_cooldowns[ravager.tag] = self.bot.time
+
+    def _micro_banelings(self) -> None:
+        """Direct idle Banelings toward the densest enemy unit cluster.
+
+        Attack-move sends banelings to whatever the engine picks (often a
+        structure).  Instead, we find the cluster with the most enemy units
+        within a 3-tile radius — weighted 2× for Zerglings — and move
+        banelings there.  SC2 handles the actual detonation on contact.
+
+        Only idle banelings are redirected; ones already in combat are left
+        alone to avoid cancelling mid-path detonations.
+        """
+        banelings = self.bot.units(UnitTypeId.BANELING).idle
+        if not banelings or not self.bot.enemy_units:
+            return
+
+        best_pos   = None
+        best_score = 0
+        for enemy in self.bot.enemy_units:
+            nearby = self.bot.enemy_units.closer_than(3.0, enemy)
+            score  = sum(
+                2 if u.type_id == UnitTypeId.ZERGLING else 1
+                for u in nearby
+            )
+            if score > best_score:
+                best_score = score
+                best_pos   = enemy.position
+
+        if best_pos is None:
+            return
+
+        for baneling in banelings:
+            baneling.move(best_pos)
 
     # ------------------------------------------------------------------
     # Helpers

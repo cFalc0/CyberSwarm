@@ -50,6 +50,7 @@ class CyberSwarm(BotAI):
         """Initialise subsystems once the game begins."""
         # Intelligence state written by ScoutManager
         self.enemy_race:            str         = "Unknown"
+        self.enemy_rushing:         bool        = False  # True when enemy natural seen empty
         self.scouted_units:         list[str]   = []
         self.enemy_base_location:   dict | None = None
         self.enemy_expansion_count: int         = 1  # assume at least main base

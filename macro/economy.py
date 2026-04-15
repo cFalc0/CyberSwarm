@@ -66,6 +66,7 @@ class EconomyManager:
         self._last_queen_time:      float = -30.0
         self._last_distribute_time: float = 0.0
         self._tech_build_times:     dict[UnitTypeId, float] = {}
+        self._research_times:       dict[UpgradeId, float]  = {}
 
     # ------------------------------------------------------------------
     # Cooldown helpers
@@ -78,6 +79,13 @@ class EconomyManager:
 
     def _mark_tech_ordered(self, uid: UnitTypeId) -> None:
         self._tech_build_times[uid] = self.bot.time
+
+    def _research_on_cooldown(self, uid: UpgradeId, cooldown: float = 120.0) -> bool:
+        """Return True if a research command for uid was issued within ``cooldown`` seconds."""
+        return self.bot.time - self._research_times.get(uid, -cooldown) < cooldown
+
+    def _mark_research(self, uid: UpgradeId) -> None:
+        self._research_times[uid] = self.bot.time
 
     # ------------------------------------------------------------------
     # Public API
@@ -349,7 +357,16 @@ class EconomyManager:
             return
 
         phase = get_phase(self.bot.time)
-        max_extractors = {"early": 1, "mid": 2, "late": 999}[phase]
+        # When Spire exists (or is building), ramp gas aggressively so
+        # Mutalisks are never gas-starved at transition.
+        spire_exists = (
+            self.bot.structures(UnitTypeId.SPIRE).exists
+            or self.bot.structures(UnitTypeId.GREATERSPIRE).exists
+        )
+        if spire_exists:
+            max_extractors = {"early": 4, "mid": 4, "late": 999}[phase]
+        else:
+            max_extractors = {"early": 1, "mid": 2, "late": 999}[phase]
 
         # Count built + pending extractors (drone may be walking to geyser but
         # the structure hasn't appeared in gas_buildings yet)
@@ -422,9 +439,11 @@ class EconomyManager:
                 if self.bot.can_afford(UnitTypeId.LAIR):
                     hatch = self.bot.structures(UnitTypeId.HATCHERY).ready
                     if hatch:
-                        hatch.first(AbilityId.UPGRADETOLAIR_LAIR)
+                        # Always morph the main-base hatchery, not the natural
+                        main_hatch = hatch.closest_to(self.bot.start_location)
+                        main_hatch(AbilityId.UPGRADETOLAIR_LAIR)
                         self._mark_tech_ordered(UnitTypeId.LAIR)
-                        logger.info("Morphing Hatchery -> Lair")
+                        logger.info("Morphing Hatchery -> Lair (main base)")
                         return
 
         # --- Evolution Chambers (×2 for parallel +1/+1) ---
@@ -522,71 +541,83 @@ class EconomyManager:
         """
         upgrades = self.bot.state.upgrades
 
-        # 1. Metabolic Boost — absolute first priority once pool + gas ready
+        # 1. Metabolic Boost — absolute first priority once pool + gas ready.
+        # Cooldown prevents spamming research() when already_pending_upgrade() lags.
         if UpgradeId.ZERGLINGMOVEMENTSPEED not in upgrades:
-            if self.bot.already_pending_upgrade(UpgradeId.ZERGLINGMOVEMENTSPEED) == 0:
-                affordable = self.bot.minerals >= 100 and self.bot.vespene >= 100
-                self.bot.research(UpgradeId.ZERGLINGMOVEMENTSPEED)
-                if affordable:
+            pool_ready = self.bot.structures(UnitTypeId.SPAWNINGPOOL).ready.exists
+            affordable = self.bot.minerals >= 100 and self.bot.vespene >= 100
+            if pool_ready and affordable:
+                if not self._research_on_cooldown(UpgradeId.ZERGLINGMOVEMENTSPEED):
+                    self.bot.research(UpgradeId.ZERGLINGMOVEMENTSPEED)
+                    self._mark_research(UpgradeId.ZERGLINGMOVEMENTSPEED)
                     logger.info(
                         "Metabolic Boost research started (%.0fs | min=%d gas=%d)",
                         self.bot.time, self.bot.minerals, self.bot.vespene,
                     )
-                return
+            return
 
-        # Ground upgrades — require idle Evo Chamber
+        # Ground upgrades — require idle Evo Chamber.
+        # Cooldowns ensure each level chains immediately once the previous finishes,
+        # even when already_pending_upgrade() lags by several frames.
         evo_chambers = self.bot.structures(UnitTypeId.EVOLUTIONCHAMBER).ready.idle
         if evo_chambers:
             # 2. +1 Melee
             if UpgradeId.ZERGMELEEWEAPONSLEVEL1 not in upgrades:
-                if self.bot.already_pending_upgrade(UpgradeId.ZERGMELEEWEAPONSLEVEL1) == 0:
+                if not self._research_on_cooldown(UpgradeId.ZERGMELEEWEAPONSLEVEL1):
                     self.bot.research(UpgradeId.ZERGMELEEWEAPONSLEVEL1)
+                    self._mark_research(UpgradeId.ZERGMELEEWEAPONSLEVEL1)
 
-            # 2b. +1 Armor (parallel if 2nd evo chamber)
+            # 2b. +1 Armor (parallel if 2nd evo chamber available)
             if UpgradeId.ZERGGROUNDARMORSLEVEL1 not in upgrades:
-                if self.bot.already_pending_upgrade(UpgradeId.ZERGGROUNDARMORSLEVEL1) == 0:
+                if not self._research_on_cooldown(UpgradeId.ZERGGROUNDARMORSLEVEL1):
                     self.bot.research(UpgradeId.ZERGGROUNDARMORSLEVEL1)
+                    self._mark_research(UpgradeId.ZERGGROUNDARMORSLEVEL1)
 
-            # 3. +2 Melee
+            # 3. +2 Melee (chains immediately after +1 finishes)
             if UpgradeId.ZERGMELEEWEAPONSLEVEL2 not in upgrades:
-                if self.bot.already_pending_upgrade(UpgradeId.ZERGMELEEWEAPONSLEVEL2) == 0:
+                if not self._research_on_cooldown(UpgradeId.ZERGMELEEWEAPONSLEVEL2):
                     self.bot.research(UpgradeId.ZERGMELEEWEAPONSLEVEL2)
+                    self._mark_research(UpgradeId.ZERGMELEEWEAPONSLEVEL2)
 
             # 3b. +2 Armor
             if UpgradeId.ZERGGROUNDARMORSLEVEL2 not in upgrades:
-                if self.bot.already_pending_upgrade(UpgradeId.ZERGGROUNDARMORSLEVEL2) == 0:
+                if not self._research_on_cooldown(UpgradeId.ZERGGROUNDARMORSLEVEL2):
                     self.bot.research(UpgradeId.ZERGGROUNDARMORSLEVEL2)
+                    self._mark_research(UpgradeId.ZERGGROUNDARMORSLEVEL2)
 
             # 4. Adrenal Glands (requires Hive)
             hive_ready = self.bot.structures(UnitTypeId.HIVE).ready.exists
             if hive_ready and UpgradeId.ZERGLINGATTACKSPEED not in upgrades:
-                if self.bot.already_pending_upgrade(UpgradeId.ZERGLINGATTACKSPEED) == 0:
+                if not self._research_on_cooldown(UpgradeId.ZERGLINGATTACKSPEED):
                     self.bot.research(UpgradeId.ZERGLINGATTACKSPEED)
+                    self._mark_research(UpgradeId.ZERGLINGATTACKSPEED)
 
             # 5. +3 Melee
             if UpgradeId.ZERGMELEEWEAPONSLEVEL3 not in upgrades:
-                if self.bot.already_pending_upgrade(UpgradeId.ZERGMELEEWEAPONSLEVEL3) == 0:
+                if not self._research_on_cooldown(UpgradeId.ZERGMELEEWEAPONSLEVEL3):
                     self.bot.research(UpgradeId.ZERGMELEEWEAPONSLEVEL3)
+                    self._mark_research(UpgradeId.ZERGMELEEWEAPONSLEVEL3)
 
             # 5b. +3 Armor
             if UpgradeId.ZERGGROUNDARMORSLEVEL3 not in upgrades:
-                if self.bot.already_pending_upgrade(UpgradeId.ZERGGROUNDARMORSLEVEL3) == 0:
+                if not self._research_on_cooldown(UpgradeId.ZERGGROUNDARMORSLEVEL3):
                     self.bot.research(UpgradeId.ZERGGROUNDARMORSLEVEL3)
+                    self._mark_research(UpgradeId.ZERGGROUNDARMORSLEVEL3)
 
         # Air upgrades — researched from idle Spire or Greater Spire.
-        # +1 Flyer Attack first, then +1 Flyer Armor.
-        # +2/+3 require Greater Spire (built when tech tree progresses further).
         spire_idle = (
             self.bot.structures(UnitTypeId.SPIRE).ready.idle
             | self.bot.structures(UnitTypeId.GREATERSPIRE).ready.idle
         )
         if spire_idle:
             if UpgradeId.ZERGFLYERWEAPONSLEVEL1 not in upgrades:
-                if self.bot.already_pending_upgrade(UpgradeId.ZERGFLYERWEAPONSLEVEL1) == 0:
+                if not self._research_on_cooldown(UpgradeId.ZERGFLYERWEAPONSLEVEL1):
                     self.bot.research(UpgradeId.ZERGFLYERWEAPONSLEVEL1)
+                    self._mark_research(UpgradeId.ZERGFLYERWEAPONSLEVEL1)
             elif UpgradeId.ZERGFLYERARMORSLEVEL1 not in upgrades:
-                if self.bot.already_pending_upgrade(UpgradeId.ZERGFLYERARMORSLEVEL1) == 0:
+                if not self._research_on_cooldown(UpgradeId.ZERGFLYERARMORSLEVEL1):
                     self.bot.research(UpgradeId.ZERGFLYERARMORSLEVEL1)
+                    self._mark_research(UpgradeId.ZERGFLYERARMORSLEVEL1)
 
     # ------------------------------------------------------------------
     # Army production
