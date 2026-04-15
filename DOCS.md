@@ -150,12 +150,25 @@ on_step(iteration)
 
 Punto de entrada. Lee `config.py` y llama a `sc2.main.run_game()`.
 
-```python
-# Uso
-python run.py
+Los valores de `config.py` son los defaults de producción. Los flags CLI los sobreescriben para esa ejecución sin tocar el archivo.
+
+| Flag | Valores | Default |
+|------|---------|---------|
+| `--race` | `Terran` \| `Zerg` \| `Protoss` \| `Random` | `config.OPPONENT_RACE` |
+| `--difficulty` | `VeryEasy` \| `Easy` \| `Medium` \| `MediumHard` \| `Hard` \| `Harder` \| `VeryHard` \| `CheatVision` \| `CheatMoney` \| `CheatInsane` | `config.DIFFICULTY` |
+| `--map` | Cualquier mapa AIE instalado | Aleatorio entre los 8 AIE |
+| `--fast` | — (flag booleano) | Realtime activado |
+
+```bash
+python run.py                                        # Random, VeryHard, mapa random, realtime
+python run.py --race Zerg                            # ZvZ, VeryHard, mapa random, realtime
+python run.py --race Zerg --fast                     # ZvZ, VeryHard, mapa random, sin realtime
+python run.py --difficulty Hard                      # Random, Hard, mapa random, realtime
+python run.py --map MagannathaAIE                    # Random, VeryHard, mapa fijo
+python run.py --race Terran --difficulty Hard --fast # ZvT, Hard, mapa random, sin realtime
 ```
 
-Mapea las strings de `config.py` a los enums de burnysc2 (`Race`, `Difficulty`). El mapa activo es `MagannathaAIE`.
+Mapas AIE disponibles: `IncorporealAIE`, `LastFantasyAIE`, `LeyLinesAIE`, `MagannathaAIE`, `PersephoneAIE`, `PylonAIE`, `TorchesAIE`, `UltraloveAIE`.
 
 ---
 
@@ -165,7 +178,7 @@ Mapea las strings de `config.py` a los enums de burnysc2 (`Race`, `Difficulty`).
 
 | Variable | Tipo | Default | Descripción |
 |----------|------|---------|-------------|
-| `OPPONENT_RACE` | `str` | `"Zerg"` | Raza del oponente IA: `"Terran"` \| `"Zerg"` \| `"Protoss"` \| `"Random"` |
+| `OPPONENT_RACE` | `str` | `"Random"` | Raza del oponente IA: `"Terran"` \| `"Zerg"` \| `"Protoss"` \| `"Random"` |
 | `DIFFICULTY` | `str` | `"VeryHard"` | Dificultad de la IA integrada |
 | `REALTIME` | `bool` | `True` | `True` = velocidad humana; `False` = lo más rápido posible (para tests) |
 | `BUILD_MODE` | `str` | `"zvx_opener"` | Selecciona el build order activo |
@@ -738,23 +751,25 @@ pip install -r requirements.txt
 # StarCraft II instalado en la ruta default de Battle.net
 ```
 
-### Configuración rápida
-
-Editar `config.py` antes de correr:
-
-```python
-OPPONENT_RACE = "Zerg"      # Para testing ZvZ
-DIFFICULTY    = "VeryHard"
-REALTIME      = True        # False para tests rápidos sin observar
-BUILD_MODE    = "zvx_opener"
-USE_LLM       = False       # True requiere Ollama corriendo localmente
-```
-
 ### Correr una partida
 
 ```bash
 cd zerg-brain
-python run.py
+python run.py                                        # defaults: Random, VeryHard, mapa random, realtime
+python run.py --race Zerg                            # forzar ZvZ
+python run.py --race Zerg --fast                     # ZvZ sin realtime (debug/tests rápidos)
+python run.py --difficulty Hard                      # bajar dificultad
+python run.py --map MagannathaAIE                    # mapa específico
+```
+
+Para cambiar los defaults permanentes, editar `config.py`:
+
+```python
+OPPONENT_RACE = "Random"     # default producción
+DIFFICULTY    = "VeryHard"
+REALTIME      = True         # False para tests sin observar
+BUILD_MODE    = "zvx_opener"
+USE_LLM       = False        # True requiere Ollama corriendo localmente
 ```
 
 ### Correr tests
