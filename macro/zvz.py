@@ -10,11 +10,15 @@ ZvZManager owns:
   Baneling Nest, Roach Warren, all upgrades (including Metabolic Boost),
   and all army production.
 
-Composition doctrine:
-  Early  (0–3 min)  — Lings + Banelings: defend the inevitable early ling flood.
-  Mid    (3–8 min)  — Transition: Roach Warren online, ramp Roach/Ravager spine.
-  Late   (8+ min)   — Roach/Ravager +1/+1 (Missile + Carapace) + Glial speed.
-                      Lings kept for surround / runby suppression.
+Composition doctrine (priority pyramid, highest to lowest):
+  Ultralisks  — late game finisher if Cavern is available
+  Ravagers    — morph from idle Roaches to maintain 25% ratio
+  Roaches     — bread and butter of ZvZ; always prioritized when Warren is up
+  Banelings   — morph from surplus lings in all phases
+  Zerglings   — filler / while Warren is building
+
+Philosophy: infinite swarm — reach max supply and stay there.
+Bank minerals + larva so the next army is ready the moment the current one falls.
 """
 
 from __future__ import annotations
@@ -229,14 +233,20 @@ class ZvZManager:
     # ------------------------------------------------------------------
 
     async def _manage_army(self) -> None:
-        """Produce units appropriate for the ZvZ matchup.
+        """Produce units following the ZvZ priority pyramid.
 
-        Early  → Lings + Banelings (defensive — defeat ling floods cheaply).
-        Mid    → Roaches + Ravagers once Warren is up; lings for support.
-        Late   → Roach/Ravager push; lings for runby / surround.
+        Roaches are the bread and butter of ZvZ — always prioritized once the
+        Warren is up.  Banelings morph from surplus lings in all phases.
+        Ultralisks are the late-game finisher if a Cavern is available.
 
-        Drone gate: extra army beyond the defensive minimum trains only once
-        70 % of bases are drone-saturated (60 % in late game).
+        Priority pyramid (highest to lowest):
+          1. Minimum defensive lings  — always, no gate
+          2. [drone gate / swarm mode check]
+          3. Ultralisks               — late, if Cavern ready
+          4. Ravagers                 — morph idle Roaches to maintain 25% ratio
+          5. Roaches                  — up to MAX_ROACH_RAVAGER cap
+          6. Banelings                — morph surplus lings (all phases)
+          7. Zerglings                — filler / while Warren is building
         """
         phase = get_phase(self.bot.time)
 
@@ -245,36 +255,59 @@ class ZvZManager:
         roaches    = self.bot.units(UnitTypeId.ROACH).amount
         ravagers   = self.bot.units(UnitTypeId.RAVAGER).amount
 
-        pool_ready       = self.bot.structures(UnitTypeId.SPAWNINGPOOL).ready.exists
-        bane_nest_ready  = self.bot.structures(UnitTypeId.BANELINGNEST).ready.exists
-        roach_warren_rdy = self.bot.structures(UnitTypeId.ROACHWARREN).ready.exists
+        pool_ready         = self.bot.structures(UnitTypeId.SPAWNINGPOOL).ready.exists
+        bane_nest_ready    = self.bot.structures(UnitTypeId.BANELINGNEST).ready.exists
+        roach_warren_rdy   = self.bot.structures(UnitTypeId.ROACHWARREN).ready.exists
+        ultra_cavern_ready = self.bot.structures(UnitTypeId.ULTRALISKCAVERN).ready.exists
 
-        # Drone saturation gate
+        min_lings = MIN_LINGS_ZVZ[phase]
+
+        # --- Priority 1: Minimum defensive lings (unconditional) ---
+        if zerglings < min_lings and pool_ready:
+            if self.bot.can_afford(UnitTypeId.ZERGLING):
+                self.bot.train(UnitTypeId.ZERGLING)
+            return
+
+        # --- Drone gate ---
+        # Bypassed in swarm mode: late game near max supply → fill army, not drones.
         hatcheries = (
             self.bot.structures(UnitTypeId.HATCHERY).ready
             | self.bot.structures(UnitTypeId.LAIR).ready
             | self.bot.structures(UnitTypeId.HIVE).ready
         )
         ideal_drones = hatcheries.amount * 16
-        gate_pct     = 0.60 if phase == "late" else 0.70
-        economy_ok   = self.bot.workers.amount >= ideal_drones * gate_pct
+        swarm_mode = phase == "late" and self.bot.supply_used >= 170
+        if not swarm_mode:
+            gate_pct = 0.60 if phase == "late" else 0.70
+            if self.bot.workers.amount < ideal_drones * gate_pct:
+                return
 
-        min_lings = MIN_LINGS_ZVZ[phase]
+        # --- Priority 2: Ultralisks — late game finisher ---
+        if ultra_cavern_ready and phase == "late":
+            if self.bot.can_afford(UnitTypeId.ULTRALISK):
+                self.bot.train(UnitTypeId.ULTRALISK)
+                return
 
-        # --- Priority 1: Minimum defensive lings (always, regardless of economy) ---
-        if zerglings < min_lings and pool_ready:
-            if self.bot.can_afford(UnitTypeId.ZERGLING):
-                self.bot.train(UnitTypeId.ZERGLING)
-            return
+        # --- Priority 3: Ravagers — maintain 25% ratio of Roach+Ravager army ---
+        total_rr = roaches + ravagers
+        if roach_warren_rdy and total_rr > 0:
+            if ravagers / total_rr < RAVAGER_TARGET_RATIO:
+                idle_roaches = self.bot.units(UnitTypeId.ROACH).idle
+                if idle_roaches and self.bot.can_afford(UnitTypeId.RAVAGER):
+                    idle_roaches.first(AbilityId.MORPHTORAVAGER_RAVAGER)
+                    return
 
-        # --- Priority 2: Morph banelings from excess lings (early / mid) ---
-        # Only morph when lings are above the defensive minimum so we never
-        # strip the ling floor to make banes.
-        if bane_nest_ready and phase in ("early", "mid"):
+        # --- Priority 4: Roaches — bread and butter of ZvZ ---
+        if roach_warren_rdy and total_rr < MAX_ROACH_RAVAGER:
+            if self.bot.can_afford(UnitTypeId.ROACH):
+                self.bot.train(UnitTypeId.ROACH)
+                return
+
+        # --- Priority 5: Banelings — morph surplus lings (all phases) ---
+        if bane_nest_ready:
             bane_target = BANE_TARGET[phase]
             spare_lings = zerglings - min_lings
             if banelings < bane_target and spare_lings >= 2:
-                # Prefer idle lings so we don't interrupt units in combat
                 candidates = self.bot.units(UnitTypeId.ZERGLING).idle
                 if not candidates:
                     candidates = self.bot.units(UnitTypeId.ZERGLING)
@@ -282,30 +315,6 @@ class ZvZManager:
                     candidates.first(AbilityId.MORPHZERGLINGTOBANELING_BANELING)
                     return
 
-        # Beyond this point, economy must be healthy
-        if not economy_ok:
-            return
-
-        # --- Priority 3: Roach / Ravager ramp (mid / late) ---
-        if roach_warren_rdy:
-            total_rr = roaches + ravagers
-
-            # Morph Ravagers from idle Roaches when below target ratio
-            if total_rr > 0:
-                ravager_ratio = ravagers / total_rr
-                if ravager_ratio < RAVAGER_TARGET_RATIO:
-                    idle_roaches = self.bot.units(UnitTypeId.ROACH).idle
-                    if idle_roaches and self.bot.can_afford(UnitTypeId.RAVAGER):
-                        idle_roaches.first(AbilityId.MORPHTORAVAGER_RAVAGER)
-                        return
-
-            # Train new Roaches until cap
-            if total_rr < MAX_ROACH_RAVAGER:
-                if self.bot.can_afford(UnitTypeId.ROACH):
-                    self.bot.train(UnitTypeId.ROACH)
-                    return
-
-        # --- Priority 4: Fill spare larva with lings while Warren is building ---
-        if not roach_warren_rdy and pool_ready and economy_ok:
-            if self.bot.can_afford(UnitTypeId.ZERGLING):
-                self.bot.train(UnitTypeId.ZERGLING)
+        # --- Priority 6: Zerglings — filler toward max supply ---
+        if pool_ready and self.bot.can_afford(UnitTypeId.ZERGLING):
+            self.bot.train(UnitTypeId.ZERGLING)

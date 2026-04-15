@@ -164,6 +164,11 @@ class EconomyManager:
         if not self.bot._opener.done and self.bot.minerals < OPENER_MINERAL_FLOOR:
             return
 
+        # Swarm mode: late game near max supply — stop droning, fill army instead.
+        # Philosophy: reach 200 supply of army, bank resources for immediate replenishment.
+        if get_phase(self.bot.time) == "late" and self.bot.supply_used >= 170:
+            return
+
         # After opener, reserve minerals for Metabolic Boost if it hasn't started.
         # Without this, worker training continuously drains minerals to 0 and the
         # research (100 min + 100 gas) can never accumulate enough to fire.
@@ -612,79 +617,89 @@ class EconomyManager:
                     self._mark_research(UpgradeId.ZERGGROUNDARMORSLEVEL3)
 
         # Air upgrades — researched from idle Spire or Greater Spire.
+        # Sequential order: Carapace 1 → Weapons 1 → Carapace 2 → Weapons 2.
+        # Carapace first (survivability) then Weapons (damage), up to level 2.
         spire_idle = (
             self.bot.structures(UnitTypeId.SPIRE).ready.idle
             | self.bot.structures(UnitTypeId.GREATERSPIRE).ready.idle
         )
         if spire_idle:
-            if UpgradeId.ZERGFLYERWEAPONSLEVEL1 not in upgrades:
-                if not self._research_on_cooldown(UpgradeId.ZERGFLYERWEAPONSLEVEL1):
-                    self.bot.research(UpgradeId.ZERGFLYERWEAPONSLEVEL1)
-                    self._mark_research(UpgradeId.ZERGFLYERWEAPONSLEVEL1)
-            elif UpgradeId.ZERGFLYERARMORSLEVEL1 not in upgrades:
+            if UpgradeId.ZERGFLYERARMORSLEVEL1 not in upgrades:
                 if not self._research_on_cooldown(UpgradeId.ZERGFLYERARMORSLEVEL1):
                     self.bot.research(UpgradeId.ZERGFLYERARMORSLEVEL1)
                     self._mark_research(UpgradeId.ZERGFLYERARMORSLEVEL1)
+            elif UpgradeId.ZERGFLYERWEAPONSLEVEL1 not in upgrades:
+                if not self._research_on_cooldown(UpgradeId.ZERGFLYERWEAPONSLEVEL1):
+                    self.bot.research(UpgradeId.ZERGFLYERWEAPONSLEVEL1)
+                    self._mark_research(UpgradeId.ZERGFLYERWEAPONSLEVEL1)
+            elif UpgradeId.ZERGFLYERARMORSLEVEL2 not in upgrades:
+                if not self._research_on_cooldown(UpgradeId.ZERGFLYERARMORSLEVEL2):
+                    self.bot.research(UpgradeId.ZERGFLYERARMORSLEVEL2)
+                    self._mark_research(UpgradeId.ZERGFLYERARMORSLEVEL2)
+            elif UpgradeId.ZERGFLYERWEAPONSLEVEL2 not in upgrades:
+                if not self._research_on_cooldown(UpgradeId.ZERGFLYERWEAPONSLEVEL2):
+                    self.bot.research(UpgradeId.ZERGFLYERWEAPONSLEVEL2)
+                    self._mark_research(UpgradeId.ZERGFLYERWEAPONSLEVEL2)
 
     # ------------------------------------------------------------------
     # Army production
     # ------------------------------------------------------------------
 
     async def _manage_army(self) -> None:
-        """Produce a light army in the background while keeping economy first.
+        """Produce army following a priority pyramid, economy first.
 
-        Minimum defensive lings (MIN_LINGS) are trained UNCONDITIONALLY —
-        they are the non-negotiable floor.  Extra army beyond that only
-        trains once bases hit 70 % drone saturation.
+        Minimum defensive lings are trained UNCONDITIONALLY.
+        Beyond that, production waits for 70% drone saturation (60% in late).
+        In swarm mode (late, supply >= 170) the drone gate is bypassed —
+        the goal is to fill to 200 supply and stay there.
 
-        Army composition:
-          Early  → minimum lings for defense only
-          Mid    → lings + mutalisks (gas-funded)
-          Late   → lings + mutalisks + ultralisks
+        Priority pyramid (highest to lowest):
+          1. Minimum defensive lings  — always, no gate
+          2. [drone gate / swarm mode check]
+          3. Ultralisks               — late, if Cavern ready
+          4. Mutalisks                — mid/late, if Spire ready, up to cap
+          5. Zerglings                — filler to max supply
         """
         phase     = get_phase(self.bot.time)
         zerglings = self.bot.units(UnitTypeId.ZERGLING).amount
         mutalisks = self.bot.units(UnitTypeId.MUTALISK).amount
-
-        # --- Priority 0: Spend gas on Mutalisks BEFORE training lings ---
-        # Gas floats to thousands when mutas check runs last and minerals are always
-        # 0 (drained by drone/ling production).  Running mutas first means the mineral
-        # reservation in _manage_workers actually pays off: when we have 150 min + gas,
-        # we spend them here on a muta instead of a ling.
+        pool_ready  = self.bot.structures(UnitTypeId.SPAWNINGPOOL).ready.exists
         spire_ready = self.bot.structures(UnitTypeId.SPIRE).ready.exists
-        if spire_ready and phase in ("mid", "late") and mutalisks < MAX_MUTAS:
-            if self.bot.can_afford(UnitTypeId.MUTALISK):
-                self.bot.train(UnitTypeId.MUTALISK)
-                return  # One unit per tick
+        ultra_cavern_ready = self.bot.structures(UnitTypeId.ULTRALISKCAVERN).ready.exists
 
+        # --- Priority 1: Minimum defensive lings (unconditional) ---
         min_lings = MIN_LINGS[phase]
-
-        # Always maintain minimum defensive lings — check BEFORE drone gate.
-        # Without this the base has only 4 opener lings and dies to early rushes.
         if zerglings < min_lings:
-            # Pool must be ready — train() silently fails without it (just a WARNING)
-            if self.bot.structures(UnitTypeId.SPAWNINGPOOL).ready.exists:
-                if self.bot.can_afford(UnitTypeId.ZERGLING):
-                    self.bot.train(UnitTypeId.ZERGLING)
+            if pool_ready and self.bot.can_afford(UnitTypeId.ZERGLING):
+                self.bot.train(UnitTypeId.ZERGLING)
             return
 
-        # --- Drone priority gate ---
-        # Beyond the defensive minimum, train army only when bases are
-        # ≥ 70 % saturated (lowered from 80 % to react sooner to tech transitions).
-        hatcheries = (
-            self.bot.structures(UnitTypeId.HATCHERY).ready
-            | self.bot.structures(UnitTypeId.LAIR).ready
-            | self.bot.structures(UnitTypeId.HIVE).ready
-        )
-        ideal_drones = hatcheries.amount * MAX_WORKERS_PER_BASE
-        # In late game lower the drone gate so army doesn't stall for long
-        # stretches while drones slowly fill 4+ bases.
-        gate_pct = 0.60 if phase == "late" else 0.70
-        if self.bot.workers.amount < ideal_drones * gate_pct:
-            return  # still droning — economy first
+        # --- Drone gate ---
+        # Bypassed in swarm mode: late game near max supply → fill army, not drones.
+        swarm_mode = phase == "late" and self.bot.supply_used >= 170
+        if not swarm_mode:
+            hatcheries = (
+                self.bot.structures(UnitTypeId.HATCHERY).ready
+                | self.bot.structures(UnitTypeId.LAIR).ready
+                | self.bot.structures(UnitTypeId.HIVE).ready
+            )
+            ideal_drones = hatcheries.amount * MAX_WORKERS_PER_BASE
+            gate_pct = 0.60 if phase == "late" else 0.70
+            if self.bot.workers.amount < ideal_drones * gate_pct:
+                return
 
-        # Ultralisks once Cavern is ready — late game finisher
-        ultra_cavern_ready = self.bot.structures(UnitTypeId.ULTRALISKCAVERN).ready.exists
+        # --- Priority 2: Ultralisks — highest tier, late only ---
         if ultra_cavern_ready and phase == "late":
             if self.bot.can_afford(UnitTypeId.ULTRALISK):
                 self.bot.train(UnitTypeId.ULTRALISK)
+                return
+
+        # --- Priority 3: Mutalisks — mid/late, up to cap ---
+        if spire_ready and phase in ("mid", "late") and mutalisks < MAX_MUTAS:
+            if self.bot.can_afford(UnitTypeId.MUTALISK):
+                self.bot.train(UnitTypeId.MUTALISK)
+                return
+
+        # --- Priority 4: Zerglings — filler toward max supply ---
+        if pool_ready and self.bot.can_afford(UnitTypeId.ZERGLING):
+            self.bot.train(UnitTypeId.ZERGLING)
