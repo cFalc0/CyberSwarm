@@ -48,6 +48,10 @@ MAX_MUTAS: int = 24
 # Maximum queens to train (1 per base up to this cap; 8 covers 8 bases)
 MAX_QUEENS: int = 8
 
+# Minimum queens to always maintain for defense, regardless of base count.
+# 4 = 2 injectors (main + natural) + 2 dedicated defense/creep queens.
+MIN_QUEENS_DEFENSE: int = 4
+
 
 class EconomyManager:
     """Manages worker production, supply, gas, tech, upgrades, and light army.
@@ -312,7 +316,10 @@ class EconomyManager:
             + self.bot.already_pending(UnitTypeId.QUEEN)
         )
 
-        if queens_total >= min(base_count, MAX_QUEENS):
+        # Always maintain at least MIN_QUEENS_DEFENSE (4) for defense and
+        # creep spread, then scale 1-per-base beyond that.
+        target_queens = min(max(MIN_QUEENS_DEFENSE, base_count), MAX_QUEENS)
+        if queens_total >= target_queens:
             return
 
         if not self.bot.can_afford(UnitTypeId.QUEEN):

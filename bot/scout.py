@@ -132,6 +132,32 @@ class ScoutManager:
     # Overlord routing
     # ------------------------------------------------------------------
 
+    def _safe_ol_pos(self, expansion: Point2, danger: Point2, offset: float = 5.0) -> Point2:
+        """Return a vision position near ``expansion`` that is offset away from ``danger``.
+
+        Overlords parked directly on an enemy expansion are easy targets for
+        queens patrolling the ramp.  Pushing the OL ``offset`` tiles in the
+        direction away from the enemy main keeps it within scouting range while
+        staying outside the typical queen patrol path.
+
+        Args:
+            expansion: Target expansion position to watch.
+            danger:    The reference "dangerous" point (usually enemy start).
+            offset:    How many tiles to step away from ``danger`` (default 5).
+
+        Returns:
+            A Point2 close to ``expansion`` but offset away from ``danger``.
+        """
+        dx = expansion.x - danger.x
+        dy = expansion.y - danger.y
+        dist = (dx * dx + dy * dy) ** 0.5
+        if dist < 0.1:
+            return expansion
+        return Point2((
+            expansion.x + (dx / dist) * offset,
+            expansion.y + (dy / dist) * offset,
+        ))
+
     async def _route_overlords(self) -> None:
         """Issue and update Overlord waypoints according to Zerg doctrine.
 
@@ -141,6 +167,9 @@ class ScoutManager:
         OL1 is dispatched as soon as expansion positions are cached — no need
         to wait for OL2.  OL2 is dispatched once it spawns.  Each receives a
         follow-up order when it arrives at its first waypoint.
+
+        At enemy destinations OLs are parked at a safe offset position away
+        from the enemy main so queens don't immediately chase them down.
         """
         if self._own_natural is None:
             return
@@ -149,7 +178,9 @@ class ScoutManager:
         if not overlords:
             return
 
-        # --- OL1: own natural → enemy natural ---
+        enemy_start = self.bot.enemy_start_locations[0]
+
+        # --- OL1: own natural → enemy natural (safe offset) ---
         ol1 = overlords[0]
         if not self._ol1_route_set:
             ol1.move(self._own_natural)
@@ -159,24 +190,26 @@ class ScoutManager:
             if ol1.distance_to(self._own_natural) < 6:
                 self._ol1_reached_natural = True
                 if self._enemy_natural:
-                    ol1.move(self._enemy_natural)
-                    logger.info("OL1 at own natural -> enemy natural %s", self._enemy_natural)
+                    dest = self._safe_ol_pos(self._enemy_natural, enemy_start)
+                    ol1.move(dest)
+                    logger.info("OL1 at own natural -> enemy natural (safe pos %s)", dest)
 
-        # --- OL2: own third → enemy third ---
+        # --- OL2: own third → enemy third (safe offset) ---
         if len(overlords) < 2:
             return
         ol2 = overlords[1]
         if not self._ol2_route_set:
-            target = self._own_third or self._enemy_third or self.bot.enemy_start_locations[0]
+            target = self._own_third or self._enemy_third or enemy_start
             ol2.move(target)
             self._ol2_route_set = True
             logger.info("OL2 -> own third %s", target)
         elif self._own_third and not self._ol2_reached_own_third:
             if ol2.distance_to(self._own_third) < 6:
                 self._ol2_reached_own_third = True
-                dest = self._enemy_third or self.bot.enemy_start_locations[0]
+                raw_dest = self._enemy_third or enemy_start
+                dest = self._safe_ol_pos(raw_dest, enemy_start)
                 ol2.move(dest)
-                logger.info("OL2 at own third -> enemy third %s", dest)
+                logger.info("OL2 at own third -> enemy third (safe pos %s)", dest)
 
     # ------------------------------------------------------------------
     # Overlord spreading (OL3+)
