@@ -1,14 +1,168 @@
 # Observaciones de comportamiento — CyberSwarm
 
+---
+
+## Sesión 2026-04-15 — Batch macro-and-composition (15 juegos)
+
 Config: `DIFFICULTY=VeryHard`, `REALTIME=False`  
-Rama: `improvements/zvz-roach-ravager`  
-Sesión: 2026-04-14
+Rama: `improvements/macro-and-composition`  
+Cambios activos: pirámide de composición, swarm mode, muta upgrades nivel 2
+
+### ZvZ — 5 juegos: **2W / 3L (40%)**
+
+| # | Resultado | Mapa | Duración | Notas |
+|---|-----------|------|----------|-------|
+| 1 | **Derrota** | PylonAIE | ~13:09 | Sobrevivió mucho más que antes; bases colapsaron en late |
+| 2 | **Victoria** | LeyLinesAIE | ~8:24 | Attack value=67 — Roaches confirmados funcionando ✓ |
+| 3 | **Victoria** | IncorporealAIE | ~7:39 | Attack value=51 — Roaches confirmados ✓ |
+| 4 | **Derrota** | LeyLinesAIE | ~5:30 | Rush agresivo destruyó natural antes de Roaches |
+| 5 | **Derrota** | UltraloveAIE | ~4:30 | Rush destruyó natural, base_count cayó de 2→1 durante queens |
+
+**Record ZvZ: 2W / 3L — igual que sesión anterior, pero naturaleza diferente.**  
+Antes: todas las derrotas por supply blocks + cero Roaches.  
+Ahora: cuando el bot sobrevive el early rush, los Roaches SÍ producen (values 51-67). Las derrotas son exclusivamente por rushes que destruyen la natural antes de que el Warren produzca.
 
 ---
 
-## Resumen de partidas — Batch completo (15 juegos)
+### ZvT — 5 juegos: **2W / 3L (40%) ⚠️ REGRESIÓN vs. 5W/0L anterior**
 
-### ZvZ — 5 juegos (config: `OPPONENT_RACE=Zerg`)
+| # | Resultado | Duración | Notas |
+|---|-----------|----------|-------|
+| 1 | **Derrota** | ~27:36 | Juego muy largo; economy collapse; base_count cayó a 1 en min 20 |
+| 2 | **Derrota** | ~16:10 | Ultralisk Cavern construida; economy collapse tardío |
+| 3 | **Derrota** | ~13:48 | base_count cayó a 0 a las 13:23 |
+| 4 | **Victoria** | ~6:48 | Attack value=75 — victoria rápida |
+| 5 | **Victoria** | ~7:00 | Attack value=84 (threshold=10) — barrida rápida |
+
+**Patrón claro:** victorias rápidas (6-7 min) con army fuerte; derrotas largas (13-27 min) por colapso económico. Regresión seria respecto a la sesión anterior.
+
+---
+
+### ZvP — 5 juegos: **3W / 2L (60%)**
+
+| # | Resultado | Duración | Notas |
+|---|-----------|----------|-------|
+| 1 | **Victoria** | — | Attack value=102 (threshold=10) — ejército masivo |
+| 2 | **Derrota** | — | Army ciclando 16-22 value, atacando y muriendo repetidamente |
+| 3 | **Victoria** | — | Attack value=61 |
+| 4 | **Victoria** | — | Attack value=77 — múltiples oleadas |
+| 5 | **Derrota** | — | Army ciclando 16-23 value, mismo patrón que J2 |
+
+---
+
+## ✅ Comportamientos que funcionan correctamente
+
+### Roaches producidos en ZvZ cuando el bot sobrevive
+- Attack values de 51 y 67 en ZvZ confirman que la pirámide de composición funciona.
+- En la sesión anterior, los valores máximos eran ~22 (puros Zerglings).
+
+### Victorias rápidas con army fuerte (ZvT y ZvP)
+- ZvT J4: value=75, ZvT J5: value=84, ZvP J1: value=102, ZvP J4: value=77.
+- Cuando el bot construye army antes de recibir presión, cierra rápido y limpio.
+
+### Tech chain ZvZ completo por primera vez
+- ZvZ J1: Lair → Hive → Ultralisk Cavern completados en un juego de 13 min.
+- Antes, el ZvZ colapsaba a los 4-5 min sin llegar a Lair.
+
+### Mapas aleatorios funcionando
+- PylonAIE, LeyLinesAIE, IncorporealAIE, UltraloveAIE — todos corrieron sin errores.
+
+---
+
+## ⚠️ Problemas identificados
+
+### 1. Regresión ZvT — ataques prematuros con ejército de Zerglings
+
+**Severidad: CRÍTICA**
+
+**Causa raíz identificada:** En el nuevo código, `min_lings` es la prioridad 1 incondicional — antes del drone gate y antes de las Mutas. En mid game, `MIN_LINGS["mid"] = 20` → 20 Zerglings = value 20. Con la decisión "rush" del árbol, el threshold se divide a 10. Con 16+ Lings (value 16 > threshold 10), el bot ataca inmediatamente con Zerglings antes de tener Mutas.
+
+En el código anterior, las Mutas eran Prioridad 0 (antes incluso del check de min lings). El bot acumulaba Mutas sin atacar hasta tener army value ≥ 20. Ahora llega a ese threshold con solo Lings y ataca antes de tiempo.
+
+**Consecuencia:** Army de puro Zergling muere rápido en ZvT/ZvP, el bot pierde bases, economía colapsa, juegos largos terminan en derrota.
+
+---
+
+### 2. Cycling de ejército en ZvP — derrotas en J2 y J5
+
+**Severidad: ALTA**
+
+En ZvP J2 y J5, el army value ciclaba entre 16-22 indefinidamente:
+- Bot alcanza value=16 (threshold=10 con rush) → ataca → pierde army
+- Reconstruye a value=16 → ataca → pierde army
+- Nunca acumula suficiente para cerrar el juego
+
+Causa: misma que el punto 1. Con threshold=10 y min_lings=20 (value 20), el ciclo de ataque-muerte se retroalimenta.
+
+---
+
+### 3. Colapso económico en ZvT long games
+
+**Severidad: ALTA**
+
+En ZvT J1-J3, juegos de 13-27 minutos donde base_count cae progresivamente (4→3→2→1→0 en algunos casos). Dos factores contribuyen:
+
+- **Swarm mode** (supply ≥ 170 → para de entrenar drones): cuando el ejército muere, supply cae por debajo de 170, el bot reanuda drones, pero ya tiene pocas bases y poco income. Ciclo boom-bust.
+- **Ataques prematuros** (punto 1): army de Lings que muere consume el supply, bases se pierden en la pelea, el bot nunca estabiliza la economía.
+
+---
+
+### 4. Opener ZvZ sigue siendo vulnerable a rushes tempranos
+
+**Severidad: ALTA (ZvZ)**
+
+Las 3 derrotas ZvZ (J1, J4, J5) son todas rushes que destruyen la natural antes de los 5 minutos. El opener (Pool al 18, Hatch al 16) es demasiado greedy para ZvZ VeryHard. Esta es la misma causa raíz documentada en la sesión anterior — sin cambios desde entonces.
+
+---
+
+## 📋 Hipótesis de causas raíz
+
+| Problema | Causa probable |
+|---------|----------------|
+| Ataques prematuros con Lings en ZvT/ZvP | `min_lings` incondicional + rush threshold=10 → army value ≥ 10 demasiado rápido |
+| Cycling army ZvP J2/J5 | Mismo; ejército demasiado pequeño para cerrar, pero suficiente para el threshold |
+| Colapso económico ZvT long games | Swarm mode detiene drones + ataques prematuros destruyen bases |
+| Derrotas ZvZ por rush | Opener greedy (pool 18, hatch 16) — sin cambios pendientes |
+
+---
+
+## 🔲 Prioridades para siguiente iteración
+
+### Crítico — regresión a resolver antes de continuar
+
+1. **Restaurar prioridad de Mutas en ZvT/ZvP**
+   - En mid/late con Spire lista, Mutas deben producirse ANTES de los min_lings (o al menos antes de que la army value llegue al threshold de ataque).
+   - Opción A: devolver Mutas a Prioridad 0 para non-ZvZ (como antes), manteniendo min_lings después.
+   - Opción B: aumentar el threshold de ataque para Lings (solo atacar con value≥30+ si el ejército son puros Lings, no si hay Mutas).
+
+2. **Revisar swarm mode**
+   - El corte en supply=170 es agresivo. En juegos donde el ejército muere y el bot reconstruye, el ciclo boom-bust colapsa la economía.
+   - Alternativa: solo activar swarm mode cuando las bases están estables (base_count ≥ 3 Y supply ≥ 170).
+
+### Alta prioridad
+
+3. **Opener ZvZ defensivo** — pool más temprano para resistir rushes (documentado desde sesión anterior)
+
+4. **Placement Roach Warren** — aún destruido antes de producir en derrotas ZvZ (documentado desde sesión anterior)
+
+---
+
+## 📊 Winrates acumulados
+
+| Sesión | ZvZ | ZvT | ZvP |
+|--------|-----|-----|-----|
+| v0.3-strategy (sesión 1) | 0W/5L | — | — |
+| zvz-roach-ravager (sesión 2, 2026-04-14) | 2W/3L | 5W/0L | desconocido |
+| macro-and-composition (sesión 3, 2026-04-15) | 2W/3L | 2W/3L | 3W/2L |
+
+---
+
+## Sesión 2026-04-14 — Batch observación inicial (15 juegos)
+
+Config: `DIFFICULTY=VeryHard`, `REALTIME=False`  
+Rama: `improvements/zvz-roach-ravager`
+
+### ZvZ — 5 juegos: **2W / 3L**
 
 | # | Resultado | Duración aprox | Notas |
 |---|-----------|---------------|-------|
@@ -20,7 +174,7 @@ Sesión: 2026-04-14
 
 **Record ZvZ (batch): 2W / 3L**
 
-### ZvT — 5 juegos (config: `OPPONENT_RACE=Terran`)
+### ZvT — 5 juegos: **5W / 0L (probable)**
 
 | # | Resultado | Duración aprox | Notas |
 |---|-----------|---------------|-------|
@@ -32,256 +186,61 @@ Sesión: 2026-04-14
 
 **Record ZvT (batch): 5W / 0L (probable)**
 
-### ZvP — 5 juegos (config: `OPPONENT_RACE=Protoss`)
+### ZvP — 5 juegos: **resultado desconocido** (logs cortados antes del final)
 
 | # | Resultado | Duración aprox | Notas |
 |---|-----------|---------------|-------|
 | 1 | Desconocido* | ~08:00+ | Lair→Hive→Spire; ataques 28-48; 4 expansiones |
 | 2 | Desconocido* | ~08:00+ | 4 queens; ataque max value=48; 4 expansiones |
 | 3 | Desconocido* | ~08:00+ | Supply blocks 04:08, 07:36; Evo Chamber reconstruida |
-| 4 | Desconocido* | ~08:30+ | Ataque max value=64; Lair destruido y reconstruido; enemy_rushing a 454s |
+| 4 | Desconocido* | ~08:30+ | Ataque max value=64; Lair destruido y reconstruido |
 | 5 | Desconocido* | ~08:00+ | Hive ~05:15; ataques 36-42; Evo Chamber reconstruida |
 
-*Los logs de ZvP fueron capturados con `head -120` — los archivos se cortan antes de que el juego termine; V/D no registrado.
+*Los logs de ZvP fueron capturados con `head -120` — los archivos se cortan antes de que el juego termine.
 
 **Record ZvP: desconocido (5 juegos con tech chain completo y actividad de ataque)**
 
 ---
 
-## Resumen global acumulado
-
-| Raza | W | L | % |
-|------|---|---|---|
-| ZvZ | 2 | 3 | 40% |
-| ZvT | 5 | 0 | 100% (prob.) |
-| ZvP | ? | ? | — |
-| **Total** | **7+** | **3** | — |
-
-*(Incluye los 4 juegos vs Random de la primera sesión: 2W/2L)*
-
----
-
-## ✅ Lo que funciona bien — confirmado en 15 juegos
+## ✅ Lo que funciona bien — confirmado en sesión 2026-04-14
 
 ### Opener timing consistente (todas las razas)
-Las 15 partidas ejecutaron casi idéntico:
-- **13 OL** → ~35s
-- **16 Hatch** (natural) → ~65s
-- **18 Pool** → ~90-91s
-- **18 OL** → ~118-125s
-- **20 Queens + Zerglings** → ~138-145s
+- **13 OL** → ~35s | **16 Hatch** → ~65s | **18 Pool** → ~90s | **20 Queens + Lings** → ~145s
 
 ### Detección de raza pasiva
-Funciona perfectamente en todos los juegos. Tiempos de detección:
-```
-ZvZ: [02:26] Enemy race identified: Zerg (passive scan)
-ZvT: [02:26-02:27] Enemy race identified: Terran (passive scan)
-ZvP: [02:26-02:43] Enemy race identified: Protoss (passive scan)
-```
-En ZvP game 5, la raza se detectó a 04:43 (más tarde — Protoss no construyó nada visible hasta ese punto).
-
-### Routing de Overlords
-OL1 sale hacia la natural propia inmediatamente. OL2 cubre la tercera. Ambos se redirigen correctamente con safe offset al llegar.
+- ZvZ: [02:26] | ZvT: [02:26-02:27] | ZvP: [02:26-04:43]
 
 ### Fix del Lair en main base
-Confirmado en todos los juegos. Siempre: `Morphing Hatchery -> Lair (main base)`.
-
-### Señal enemy_rushing
-Se activó en ZvP game 4 (`Enemy natural empty at 454s`) indicando all-in Protoss de 1 base. La lógica downstream puede leer este flag.
+- Confirmado en todos los juegos: `Morphing Hatchery -> Lair (main base)`
 
 ### Tech chain ZvT / ZvP — muy robusto
-En todos los ZvT y ZvP:
-- Lair: ~04:00-04:35
-- Evo Chambers: ~05:00-05:30
-- Infestation Pit: junto con Evo Chambers
-- Spire: ~05:00-05:30
-- Hive: ~05:10-06:10
-- 4 queens: en todos los juegos
-
-### 4 queens garantizadas
-Confirmado en todos los juegos ZvT y ZvP. Siempre se alcanza el mínimo de 4 queens independientemente del número de bases.
-
-### Expansiones ejecutando normalmente — ZvT y ZvP
-En todos los ZvT y ZvP, el bot expande normalmente a 3 y 4 bases:
-```
-[03:30-04:00] Expanding to ... | base_count=2->3
-[05:30-06:30] Expanding to ... | base_count=3->4
-```
-El bug de expansión bloqueada **no se reprodujo** en ZvT ni ZvP — solo en ZvZ bajo presión.
-
-### Ataques sostenidos — ZvT y ZvP
-ZvT: attack values 16-55, múltiples oleadas.
-ZvP: attack values 16-64, múltiples oleadas, targets cambian correctamente al destruirse estructuras enemigas.
+- Lair: ~04:00-04:35 | Spire: ~05:00-05:30 | Hive: ~05:10-06:10 | 4 queens: siempre
 
 ---
 
-## ⚠️ Problemas confirmados
+## ⚠️ Problemas confirmados — sesión 2026-04-14
 
-### 1. Supply blocks frecuentes — todas las razas
-**Severidad: ALTA**
+### Supply blocks frecuentes
+- Severidad: ALTA — presentes en todas las razas, fatales en ZvZ
+- `OVERLORD_BUFFER=10` insuficiente. Sugerencia: subir a 14-16
 
-Presentes en todas las razas, pero más destructivos en ZvZ:
+### Roach Warren destruido — ZvZ
+- Severidad: ALTA — en ninguno de los 5 juegos ZvZ hay producción de Roaches
+- El Warren se destruye antes de completarse
 
-```
-ZvZ — game 3: [04:00] supply block imminent... (hasta derrota)
-ZvZ — game 4: [04:13] supply block imminent... (hasta derrota)
-ZvP — game 1: [04:08-04:38] supply block imminent...
-ZvP — game 3: [04:08, 04:31-04:36, 07:36] supply block imminent...
-ZvP — game 4: [04:05-04:32, 05:21-05:41, 07:18-07:26] supply block imminent...
-ZvP — game 5: [03:43-05:15] supply block imminent...
-```
+### Expansión bloqueada — ZvZ bajo presión
+- Drone de expansión muerto + `already_pending` stuck → bot sin expandir 3+ minutos
 
-Los supply blocks **no eliminan al bot** en ZvT/ZvP porque la IA de esas razas no aplica suficiente presión early. En ZvZ son fatales: el enemigo ataca durante el bloqueo.
-
-`OVERLORD_BUFFER=10` claramente insuficiente. Sugerencia: **subir a 14-16**.
+### Evolution Chambers reconstruidas
+- ZvP games 3 y 5: construidas en posición vulnerable, destruidas, reconstruidas
 
 ---
 
-### 2. Expansión bloqueada indefinidamente — solo ZvZ bajo presión
-**Severidad: ALTA (ZvZ)**
+## 🔲 Prioridades de la sesión 2026-04-14 (referencia histórica)
 
-En ZvZ games 3-5 el bot no expande. El patrón:
-```
-[04:30+] expand p=2 — heavily banked minerals, expand now (cada 5s)
-```
-Sin que `Expanding to...` aparezca nunca. Causa probable: drone de expansión destruido + `already_pending(HATCHERY)` queda marcado.
-
-En ZvT y ZvP el bot expande normalmente — confirma que la causa es la presión early ZvZ que elimina el drone de expansión.
-
----
-
-### 3. Roach Warren destruido antes de producir — ZvZ
-**Severidad: ALTA (ZvZ)**
-
-En ninguno de los 5 juegos ZvZ hay producción de Roaches o Ravagers. El Roach Warren es destruido antes de completarse o inmediatamente después. El ejército es exclusivamente Zerglings y Banelings:
-```
-Attack — value=20/20 | units=20   (value=1/unidad → solo Zerglings)
-Attack — value=22/20 | units=2
-```
-En 5 juegos ZvZ, **cero Roaches producidos**. El Warren necesita placement defensivo (detrás de Spine Crawlers o dentro del mineral line).
-
----
-
-### 4. Evolution Chambers reconstruidas múltiples veces
-**Severidad: MEDIA**
-
-Observado en ZvZ (batch anterior) y ZvP games 3 y 5:
-```
-ZvP game 3: Building Evolution Chamber (2/2) → aparece DESPUÉS de Hive morph (primera destruida)
-ZvP game 5: Building Evolution Chamber (2/2) → ídem
-```
-Las Evo Chambers están en posición vulnerable. El cooldown de 30s no es protección suficiente — si muere, el bot la reconstruye en el mismo lugar vulnerable.
-
----
-
-### 5. Lair destruido durante transición — ZvP game 4
-**Severidad: MEDIA (ZvP)**
-
-```
-[04:19] Morphing Hatchery -> Lair (main base)
-...
-[05:34] Morphing Hatchery -> Lair (main base)  ← segunda vez
-```
-El primer Lair fue destruido antes de completarse. El bot lo reintentó correctamente, pero esto indica que Protoss 1-base all-in puede eliminar estructuras de tech en el main.
-
-El bot lo recuperó: Hive se completó eventualmente y continuó el juego.
-
----
-
-### 6. Árbol de decisiones spam en situaciones bloqueadas
-**Severidad: BAJA (cosmética)**
-
-El dispatcher repite la misma señal cada 5s cuando está bloqueado:
-```
-[04:08] expand p=2 — heavily banked minerals, expand now
-[04:13] expand p=2 — heavily banked minerals, expand now
-[04:18] expand p=2 — heavily banked minerals, expand now
-...
-```
-No es bug funcional pero dificulta leer los logs. Un snooze de decisión tras N ciclos idénticos mejoraría legibilidad.
-
----
-
-### 7. ZvZ sin transición tech funcional
-**Severidad: ALTA (ZvZ)**
-
-El subsistema ZvZ activa Baneling Nest + Roach Warren pero:
-- Roach Warren es destruido antes de producir
-- No hay log de Lair en ZvZ games perdidos (destruido antes de completarse o nunca iniciado por supply blocks)
-- El ejército se basa exclusivamente en Zerglings
-
-Mientras que ZvT y ZvP tienen Lair→Hive→Spire en todos los juegos, ZvZ queda atascado en early game por presión + supply blocks.
-
----
-
-## 📊 Comparativa por matchup
-
-| Métrica | ZvZ | ZvT | ZvP |
-|---------|-----|-----|-----|
-| Winrate | 40% | ~100% | ? |
-| Tech chain completo | No (bloqueado) | Siempre | Siempre |
-| Lair en main | Sí (cuando llega) | Sí | Sí |
-| 4 queens | Parcial | Siempre | Siempre |
-| Roaches/Ravagers | **Nunca** | N/A | N/A |
-| Supply blocks fatales | Sí | No | No |
-| Expansiones ejecutando | Bloqueadas bajo presión | Normal | Normal |
-| Ataque max value | ~22 | ~55 | ~64 |
-
----
-
-## 📋 Hipótesis de causas raíz actualizadas
-
-| Problema | Causa probable | Matchup |
-|---------|---------------|---------|
-| Supply blocks prolongados | `OVERLORD_BUFFER=10` insuficiente en producción agresiva | Todas |
-| Expansión nunca ejecuta | Drone de expansión muerto; `already_pending` stuck; presión ZvZ | ZvZ |
-| Roach Warren destruido | Placement en zona de tráfico; sin escolta; línea de frente está en el main | ZvZ |
-| Sin producción de Roaches | Warren destruido antes o inmediatamente después | ZvZ |
-| Evo Chambers reconstruidas | Posición vulnerable; se reconstruyen en el mismo lugar | ZvZ, ZvP |
-| Lair destruido en ZvP | All-in 1-base Protoss alcanza el main; se recupera si tiene tiempo | ZvP |
-| ZvZ vs ZvT/ZvP: gap de rendimiento | ZvZ tiene presión early más agresiva que destruye infraestructura tech | ZvZ |
-
----
-
-## 🔲 Prioridades para siguiente iteración
-
-### Alta prioridad
-
-1. **Subir `OVERLORD_BUFFER` a 14-16**
-   - Eliminar supply blocks prolongados en early/mid game
-   - Impacto directo en ZvZ (supply blocks son fatales ahí)
-
-2. **Detectar expansión fallida en ZvZ**
-   - Si `already_pending(HATCHERY)` lleva más de 90s sin resultado, resetear cooldown y reintentar con otro drone
-   - Actualmente el bot puede quedarse 3+ minutos sin expandir
-
-3. **Placement defensivo para Roach Warren**
-   - Construir dentro del mineral line o detrás de Spine Crawlers
-   - Sin Roaches, el bot pierde ZvZ por falta de DPS
-
-4. **Confirmar producción de Roaches con log explícito**
-   - Agregar `INFO` cuando se produce Roach/Ravager para validar el fix
-
-### Media prioridad
-
-5. **Placement para Evo Chambers**
-   - Construirlas detrás de la línea de Spine Crawlers / dentro del mineral line
-   - Reducir reconstrucciones costosas
-
-6. **Snooze de decisión repetida en dispatcher**
-   - Cuando la misma señal se repite N veces consecutivas, registrar solo la primera y última
-   - Mejora legibilidad de logs
-
-### Baja prioridad
-
-7. **Capturar Victory/Defeat en logs**
-   - El resultado del juego no aparece actualmente en el log filtrado
-   - Agregar al filtro de grep para tener record completo
-
----
-
-## Notas de captura de logs
-
-Los logs ZvP fueron capturados con `| head -120` en el filtro, lo que corta los logs antes del final del juego. Para la siguiente sesión de observación, aumentar o eliminar el límite para capturar el resultado completo (Victory/Defeat).
-
-Los logs ZvZ y ZvT de la sesión extendida (5 juegos cada uno) no fueron guardados en archivo — se procesaron en contexto durante la sesión anterior. Los datos de esa sesión están reflejados en este documento basados en el análisis en tiempo real.
+1. Subir `OVERLORD_BUFFER` a 14-16 ← **pendiente aún**
+2. Detectar expansión fallida — resetear si `already_pending(HATCHERY)` > 90s ← **pendiente**
+3. Placement defensivo Roach Warren ← **pendiente**
+4. Log explícito para producción de Roaches ← **pendiente**
+5. Placement para Evo Chambers ← **pendiente**
+6. Snooze de decisión repetida en dispatcher ← **pendiente**
