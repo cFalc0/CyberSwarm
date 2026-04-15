@@ -6,16 +6,17 @@ Configuration (race, difficulty, realtime) is read from config.py.
 CLI flags override config.py values for the current run only.
 
 Usage:
-    python run.py                              # Random race, VeryHard, realtime
-    python run.py --race Zerg                  # ZvZ, VeryHard, realtime
-    python run.py --difficulty Hard            # Random race, Hard, realtime
+    python run.py                              # Random race, VeryHard, realtime, random map
+    python run.py --race Zerg                  # ZvZ, VeryHard, realtime, random map
+    python run.py --difficulty Hard            # Random race, Hard, realtime, random map
+    python run.py --map MagannathaAIE          # specific map
     python run.py --fast                       # Random race, VeryHard, no realtime
-    python run.py --race Terran --fast         # ZvT, VeryHard, no realtime
     python run.py --race Zerg --difficulty Hard --fast
 """
 
 import argparse
 import logging
+import random
 import sys
 
 from sc2 import maps
@@ -61,6 +62,17 @@ _RACE_MAP: dict[str, Race] = {
     "Random":  Race.Random,
 }
 
+_AIE_MAPS: list[str] = [
+    "IncorporealAIE",
+    "LastFantasyAIE",
+    "LeyLinesAIE",
+    "MagannathaAIE",
+    "PersephoneAIE",
+    "PylonAIE",
+    "TorchesAIE",
+    "UltraloveAIE",
+]
+
 _DIFF_MAP: dict[str, Difficulty] = {
     "VeryEasy":   Difficulty.VeryEasy,
     "Easy":       Difficulty.Easy,
@@ -90,6 +102,12 @@ def _parse_args() -> argparse.Namespace:
         help=f"AI difficulty (default: {config.DIFFICULTY})",
     )
     parser.add_argument(
+        "--map",
+        choices=_AIE_MAPS,
+        default=None,
+        help="Map to play on (default: random AIE map)",
+    )
+    parser.add_argument(
         "--fast",
         action="store_true",
         default=False,
@@ -105,13 +123,16 @@ def main() -> None:
 
     race_str  = args.race       or config.OPPONENT_RACE
     diff_str  = args.difficulty or config.DIFFICULTY
+    map_name  = args.map        or random.choice(_AIE_MAPS)
     realtime  = config.REALTIME and not args.fast
 
     opponent_race = _RACE_MAP.get(race_str, Race.Random)
     difficulty    = _DIFF_MAP.get(diff_str, Difficulty.VeryHard)
 
+    logging.getLogger("bot").info("Map: %s", map_name)
+
     run_game(
-        maps.get("MagannathaAIE"),
+        maps.get(map_name),
         [
             Bot(Race.Zerg, CyberSwarm()),
             Computer(opponent_race, difficulty),
