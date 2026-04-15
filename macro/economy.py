@@ -3,10 +3,11 @@ macro/economy.py — Ongoing economy, tech, upgrade, and army management.
 
 Runs every game step after the opener completes.  Implements the Zerg
 economic doctrine:
-  1. Worker saturation across all bases
+  1. Worker saturation across all bases (with automatic redistribution)
   2. Supply management (Overlords)
   3. Gas extraction
-  4. Tech progression: Metabolic Boost → Lair → +1/+1 → Spire → Hive → +2/+2 → +3/+3
+  4. Tech progression: Metabolic Boost -> Lair -> +1/+1 -> Spire -> Hive
+                       -> +2/+2 -> Adrenal -> +3/+3 -> air upgrades
   5. Minimal army (defensive lings, mutas at Lair, ultras at Hive)
 
 The philosophy: growth is the win condition — become uncontainable.
@@ -44,6 +45,13 @@ MIN_LINGS: dict[str, int] = {"early": 6, "mid": 20, "late": 36}
 # Maximum mutas to produce (gas-intensive — cap to keep drones funded)
 MAX_MUTAS: int = 24
 
+# Maximum queens to train (1 per base up to this cap; 8 covers 8 bases)
+MAX_QUEENS: int = 8
+
+# Minimum queens to always maintain for defense, regardless of base count.
+# 4 = 2 injectors (main + natural) + 2 dedicated defense/creep queens.
+MIN_QUEENS_DEFENSE: int = 4
+
 
 class EconomyManager:
     """Manages worker production, supply, gas, tech, upgrades, and light army.
@@ -60,7 +68,9 @@ class EconomyManager:
         self._last_extractor_time:  float = -20.0
         self._last_hatchery_time:   float = -60.0
         self._last_queen_time:      float = -30.0
+        self._last_distribute_time: float = 0.0
         self._tech_build_times:     dict[UnitTypeId, float] = {}
+        self._research_times:       dict[UpgradeId, float]  = {}
 
     # ------------------------------------------------------------------
     # Cooldown helpers
@@ -74,6 +84,13 @@ class EconomyManager:
     def _mark_tech_ordered(self, uid: UnitTypeId) -> None:
         self._tech_build_times[uid] = self.bot.time
 
+    def _research_on_cooldown(self, uid: UpgradeId, cooldown: float = 120.0) -> bool:
+        """Return True if a research command for uid was issued within ``cooldown`` seconds."""
+        return self.bot.time - self._research_times.get(uid, -cooldown) < cooldown
+
+    def _mark_research(self, uid: UpgradeId) -> None:
+        self._research_times[uid] = self.bot.time
+
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
@@ -86,8 +103,12 @@ class EconomyManager:
         await self._manage_expansion()
         await self._manage_queens()
         await self._manage_tech_buildings()
-        self._manage_upgrades()
-        await self._manage_army()
+
+        # ZvZ: upgrades and army are handled by ZvZManager (see bot.py).
+        # Generic upgrades and army only run in non-ZvZ matchups.
+        if getattr(self.bot, "enemy_race", "Unknown") != "Zerg":
+            self._manage_upgrades()
+            await self._manage_army()
 
     # ------------------------------------------------------------------
     # Supply
@@ -120,7 +141,9 @@ class EconomyManager:
     # ------------------------------------------------------------------
 
     async def _manage_workers(self) -> None:
-        """Produce drones up to ideal saturation across all bases.
+        """Produce drones up to ideal saturation across all bases, and
+        redistribute existing drones from depleted/saturated bases to
+        bases that need more workers.
 
         Doctrine: drone until 3 bases are saturated; never sacrifice all
         supply to army — always leave room for drones.
@@ -130,6 +153,14 @@ class EconomyManager:
         opener steps (Spawning Pool=200, Hatchery=300) are never starved
         by continuous drone spending.
         """
+        # Redistribute workers every 5 game-seconds.  This moves drones
+        # from over-saturated or depleted bases to under-saturated ones,
+        # preventing the common failure mode of 30+ drones piled at a mined-
+        # out main while new expansions sit empty.
+        if self.bot.time - self._last_distribute_time >= 5.0:
+            await self.bot.distribute_workers()
+            self._last_distribute_time = self.bot.time
+
         if not self.bot._opener.done and self.bot.minerals < OPENER_MINERAL_FLOOR:
             return
 
@@ -142,6 +173,16 @@ class EconomyManager:
         )
         if not metabolic_started and self.bot.vespene >= 100 and self.bot.minerals < 150:
             return  # save minerals for the 100-min research cost
+
+        # Reserve minerals + gas for Hive morph (200+200) when InfPit is ready
+        # but Hive hasn't started yet.  Without this, muta/ling/drone spending
+        # drains resources every tick and the Hive command silently fails.
+        inf_pit_ready = self.bot.structures(UnitTypeId.INFESTATIONPIT).ready.exists
+        hive_exists   = self.bot.structures(UnitTypeId.HIVE).exists
+        lair_exists   = self.bot.structures(UnitTypeId.LAIR).exists
+        if inf_pit_ready and not hive_exists and lair_exists:
+            if self.bot.vespene >= 200 and self.bot.minerals < 250:
+                return  # hold back drones so Hive can be afforded
 
         # Reserve minerals for Mutalisks when Spire is ready and gas is available.
         # Without this reservation, ling/drone training drains minerals to 0 every tick,
@@ -176,17 +217,19 @@ class EconomyManager:
     # ------------------------------------------------------------------
 
     async def _manage_expansion(self) -> None:
-        """Build new hatcheries based on saturation and Artosis +1 doctrine.
+        """Build new hatcheries based on saturation, Artosis doctrine, and
+        mineral-float.
 
         Triggers:
-          1. Saturation  — drones ≥ 85 % of current ideal capacity.
-          2. Artosis     — we have ≤ enemy base count (always want +1).
+          1. Saturation    — drones >= 70% of current ideal capacity.
+          2. Artosis       — we have <= enemy base count (always want +1).
+          3. Mineral float — >500 minerals banked with room to expand.
 
-        Caps by phase: early=2, mid=4, late=6 (hard ceiling).
+        Caps by phase: early=2, mid=4, late=8 (hard ceiling).
         Does not build if a hatchery is already pending (includes morphing).
         """
         phase = get_phase(self.bot.time)
-        max_bases = {"early": 2, "mid": 4, "late": 6}[phase]
+        max_bases = {"early": 2, "mid": 4, "late": 8}[phase]
 
         hatcheries = (
             self.bot.structures(UnitTypeId.HATCHERY)
@@ -200,21 +243,28 @@ class EconomyManager:
 
         # Avoid queuing a second hatchery while one is already being built.
         # already_pending(HATCHERY) is unreliable while the drone is walking to
-        # the build site, so use a 60-second timestamp cooldown as a fallback.
+        # the build site, so use a timestamp cooldown as a fallback.
+        # In late game the cooldown is halved — income is high enough to chain
+        # expansions faster without over-committing.
         if self.bot.already_pending(UnitTypeId.HATCHERY):
             return
-        if self.bot.time - self._last_hatchery_time < 60.0:
+        hatch_cooldown = 30.0 if phase == "late" else 60.0
+        if self.bot.time - self._last_hatchery_time < hatch_cooldown:
             return
 
-        # Trigger 1: saturation
+        # Trigger 1: saturation (lowered from 85% to 70% — matches drone gate)
         ideal_drones = base_count * MAX_WORKERS_PER_BASE
-        saturated = ideal_drones > 0 and self.bot.workers.amount >= ideal_drones * 0.85
+        saturated = ideal_drones > 0 and self.bot.workers.amount >= ideal_drones * 0.70
 
         # Trigger 2: Artosis +1 doctrine
         enemy_bases  = getattr(self.bot, "enemy_expansion_count", 1)
         need_artosis = base_count <= enemy_bases
 
-        if not (saturated or need_artosis):
+        # Trigger 3: mineral float — don't bank >500 minerals when we can expand.
+        # Only applies when we have at least 2 stable bases (not a crisis rebuild).
+        mineral_float = self.bot.minerals > 500 and base_count >= 2 and base_count < max_bases
+
+        if not (saturated or need_artosis or mineral_float):
             return
 
         if not self.bot.can_afford(UnitTypeId.HATCHERY):
@@ -266,7 +316,10 @@ class EconomyManager:
             + self.bot.already_pending(UnitTypeId.QUEEN)
         )
 
-        if queens_total >= base_count:
+        # Always maintain at least MIN_QUEENS_DEFENSE (4) for defense and
+        # creep spread, then scale 1-per-base beyond that.
+        target_queens = min(max(MIN_QUEENS_DEFENSE, base_count), MAX_QUEENS)
+        if queens_total >= target_queens:
             return
 
         if not self.bot.can_afford(UnitTypeId.QUEEN):
@@ -311,7 +364,16 @@ class EconomyManager:
             return
 
         phase = get_phase(self.bot.time)
-        max_extractors = {"early": 1, "mid": 2, "late": 999}[phase]
+        # When Spire exists (or is building), ramp gas aggressively so
+        # Mutalisks are never gas-starved at transition.
+        spire_exists = (
+            self.bot.structures(UnitTypeId.SPIRE).exists
+            or self.bot.structures(UnitTypeId.GREATERSPIRE).exists
+        )
+        if spire_exists:
+            max_extractors = {"early": 4, "mid": 4, "late": 999}[phase]
+        else:
+            max_extractors = {"early": 1, "mid": 2, "late": 999}[phase]
 
         # Count built + pending extractors (drone may be walking to geyser but
         # the structure hasn't appeared in gas_buildings yet)
@@ -384,9 +446,11 @@ class EconomyManager:
                 if self.bot.can_afford(UnitTypeId.LAIR):
                     hatch = self.bot.structures(UnitTypeId.HATCHERY).ready
                     if hatch:
-                        hatch.first(AbilityId.UPGRADETOLAIR_LAIR)
+                        # Always morph the main-base hatchery, not the natural
+                        main_hatch = hatch.closest_to(self.bot.start_location)
+                        main_hatch(AbilityId.UPGRADETOLAIR_LAIR)
                         self._mark_tech_ordered(UnitTypeId.LAIR)
-                        logger.info("Morphing Hatchery -> Lair")
+                        logger.info("Morphing Hatchery -> Lair (main base)")
                         return
 
         # --- Evolution Chambers (×2 for parallel +1/+1) ---
@@ -404,7 +468,7 @@ class EconomyManager:
                 logger.info("Building Evolution Chamber (%d/2)", evo_count + 1)
                 return
 
-        # --- Spire ---
+        # --- Spire (skipped in ZvZ — Roach/Ravager replaces Muta tech) ---
         has_spire = (
             self.bot.structures(UnitTypeId.SPIRE).exists
             or self.bot.structures(UnitTypeId.GREATERSPIRE).exists
@@ -413,7 +477,8 @@ class EconomyManager:
             self.bot.structures(UnitTypeId.LAIR).ready.exists
             or self.bot.structures(UnitTypeId.HIVE).ready.exists
         )
-        if lair_ready and not has_spire and not self._tech_on_cooldown(UnitTypeId.SPIRE):
+        is_zvz = getattr(self.bot, "enemy_race", "Unknown") == "Zerg"
+        if lair_ready and not has_spire and not is_zvz and not self._tech_on_cooldown(UnitTypeId.SPIRE):
             if self.bot.can_afford(UnitTypeId.SPIRE):
                 await self.bot.build(UnitTypeId.SPIRE, near=self.bot.start_location)
                 self._mark_tech_ordered(UnitTypeId.SPIRE)
@@ -421,8 +486,10 @@ class EconomyManager:
                 return
 
         # --- Infestation Pit (Hive prerequisite) ---
+        # Gate lowered from 4 to 3 bases: InfPit can start while expanding to
+        # 4th base, rather than waiting until the 4th is already complete.
         has_inf_pit = self.bot.structures(UnitTypeId.INFESTATIONPIT).exists
-        if lair_ready and not has_inf_pit and base_count >= 4:
+        if lair_ready and not has_inf_pit and base_count >= 3:
             if not self._tech_on_cooldown(UnitTypeId.INFESTATIONPIT, cooldown=180.0):
                 if self.bot.can_afford(UnitTypeId.INFESTATIONPIT):
                     await self.bot.build(
@@ -434,16 +501,21 @@ class EconomyManager:
                     return
 
         # --- Hive ---
+        # Removed melee1_done gate — upgrades are nice but should not block
+        # the Hive morph.  Hive fires as soon as InfPit is complete and we can
+        # afford it.  120s cooldown guards against the morphing-unit detection
+        # lag same as Lair.
         has_hive = self.bot.structures(UnitTypeId.HIVE).exists
         inf_pit_ready = self.bot.structures(UnitTypeId.INFESTATIONPIT).ready.exists
-        melee1_done = UpgradeId.ZERGMELEEWEAPONSLEVEL1 in self.bot.state.upgrades
-        if inf_pit_ready and not has_hive and melee1_done:
-            if self.bot.can_afford(UnitTypeId.HIVE):
-                lair = self.bot.structures(UnitTypeId.LAIR).ready
-                if lair:
-                    lair.first(AbilityId.UPGRADETOHIVE_HIVE)
-                    logger.info("Morphing Lair -> Hive")
-                    return
+        if inf_pit_ready and not has_hive:
+            if not self._tech_on_cooldown(UnitTypeId.HIVE, cooldown=120.0):
+                if self.bot.can_afford(UnitTypeId.HIVE):
+                    lair = self.bot.structures(UnitTypeId.LAIR).ready
+                    if lair:
+                        lair.first(AbilityId.UPGRADETOHIVE_HIVE)
+                        self._mark_tech_ordered(UnitTypeId.HIVE)
+                        logger.info("Morphing Lair -> Hive")
+                        return
 
         # --- Ultralisk Cavern ---
         hive_ready  = self.bot.structures(UnitTypeId.HIVE).ready.exists
@@ -464,68 +536,95 @@ class EconomyManager:
     def _manage_upgrades(self) -> None:
         """Research upgrades in doctrine priority order.
 
-        Priority:
+        Ground upgrades (Evo Chamber):
           1. Metabolic Boost  (first gas ever spent)
           2. +1 Melee + +1 Armor simultaneously
           3. +2 Melee + +2 Armor
           4. Adrenal Glands (Hive)
           5. +3 Melee + +3 Armor
+
+        Air upgrades (Spire / Greater Spire):
+          6. +1 Flyer Attack + +1 Flyer Armor (parallel if two spires)
         """
         upgrades = self.bot.state.upgrades
 
-        # 1. Metabolic Boost — absolute first priority once pool + gas ready
+        # 1. Metabolic Boost — absolute first priority once pool + gas ready.
+        # Cooldown prevents spamming research() when already_pending_upgrade() lags.
         if UpgradeId.ZERGLINGMOVEMENTSPEED not in upgrades:
-            if self.bot.already_pending_upgrade(UpgradeId.ZERGLINGMOVEMENTSPEED) == 0:
-                affordable = self.bot.minerals >= 100 and self.bot.vespene >= 100
-                self.bot.research(UpgradeId.ZERGLINGMOVEMENTSPEED)
-                if affordable:
+            pool_ready = self.bot.structures(UnitTypeId.SPAWNINGPOOL).ready.exists
+            affordable = self.bot.minerals >= 100 and self.bot.vespene >= 100
+            if pool_ready and affordable:
+                if not self._research_on_cooldown(UpgradeId.ZERGLINGMOVEMENTSPEED):
+                    self.bot.research(UpgradeId.ZERGLINGMOVEMENTSPEED)
+                    self._mark_research(UpgradeId.ZERGLINGMOVEMENTSPEED)
                     logger.info(
                         "Metabolic Boost research started (%.0fs | min=%d gas=%d)",
                         self.bot.time, self.bot.minerals, self.bot.vespene,
                     )
-                return
-
-        evo_chambers = self.bot.structures(UnitTypeId.EVOLUTIONCHAMBER).ready.idle
-        if not evo_chambers:
             return
 
-        # 2. +1 Melee
-        if UpgradeId.ZERGMELEEWEAPONSLEVEL1 not in upgrades:
-            if self.bot.already_pending_upgrade(UpgradeId.ZERGMELEEWEAPONSLEVEL1) == 0:
-                self.bot.research(UpgradeId.ZERGMELEEWEAPONSLEVEL1)
+        # Ground upgrades — require idle Evo Chamber.
+        # Cooldowns ensure each level chains immediately once the previous finishes,
+        # even when already_pending_upgrade() lags by several frames.
+        evo_chambers = self.bot.structures(UnitTypeId.EVOLUTIONCHAMBER).ready.idle
+        if evo_chambers:
+            # 2. +1 Melee
+            if UpgradeId.ZERGMELEEWEAPONSLEVEL1 not in upgrades:
+                if not self._research_on_cooldown(UpgradeId.ZERGMELEEWEAPONSLEVEL1):
+                    self.bot.research(UpgradeId.ZERGMELEEWEAPONSLEVEL1)
+                    self._mark_research(UpgradeId.ZERGMELEEWEAPONSLEVEL1)
 
-        # 2b. +1 Armor (parallel if 2nd evo chamber)
-        if UpgradeId.ZERGGROUNDARMORSLEVEL1 not in upgrades:
-            if self.bot.already_pending_upgrade(UpgradeId.ZERGGROUNDARMORSLEVEL1) == 0:
-                self.bot.research(UpgradeId.ZERGGROUNDARMORSLEVEL1)
-                return
+            # 2b. +1 Armor (parallel if 2nd evo chamber available)
+            if UpgradeId.ZERGGROUNDARMORSLEVEL1 not in upgrades:
+                if not self._research_on_cooldown(UpgradeId.ZERGGROUNDARMORSLEVEL1):
+                    self.bot.research(UpgradeId.ZERGGROUNDARMORSLEVEL1)
+                    self._mark_research(UpgradeId.ZERGGROUNDARMORSLEVEL1)
 
-        # 3. +2 Melee
-        if UpgradeId.ZERGMELEEWEAPONSLEVEL2 not in upgrades:
-            if self.bot.already_pending_upgrade(UpgradeId.ZERGMELEEWEAPONSLEVEL2) == 0:
-                self.bot.research(UpgradeId.ZERGMELEEWEAPONSLEVEL2)
+            # 3. +2 Melee (chains immediately after +1 finishes)
+            if UpgradeId.ZERGMELEEWEAPONSLEVEL2 not in upgrades:
+                if not self._research_on_cooldown(UpgradeId.ZERGMELEEWEAPONSLEVEL2):
+                    self.bot.research(UpgradeId.ZERGMELEEWEAPONSLEVEL2)
+                    self._mark_research(UpgradeId.ZERGMELEEWEAPONSLEVEL2)
 
-        # 3b. +2 Armor
-        if UpgradeId.ZERGGROUNDARMORSLEVEL2 not in upgrades:
-            if self.bot.already_pending_upgrade(UpgradeId.ZERGGROUNDARMORSLEVEL2) == 0:
-                self.bot.research(UpgradeId.ZERGGROUNDARMORSLEVEL2)
-                return
+            # 3b. +2 Armor
+            if UpgradeId.ZERGGROUNDARMORSLEVEL2 not in upgrades:
+                if not self._research_on_cooldown(UpgradeId.ZERGGROUNDARMORSLEVEL2):
+                    self.bot.research(UpgradeId.ZERGGROUNDARMORSLEVEL2)
+                    self._mark_research(UpgradeId.ZERGGROUNDARMORSLEVEL2)
 
-        # 4. Adrenal Glands (requires Hive)
-        hive_ready = self.bot.structures(UnitTypeId.HIVE).ready.exists
-        if hive_ready and UpgradeId.ZERGLINGATTACKSPEED not in upgrades:
-            if self.bot.already_pending_upgrade(UpgradeId.ZERGLINGATTACKSPEED) == 0:
-                self.bot.research(UpgradeId.ZERGLINGATTACKSPEED)
+            # 4. Adrenal Glands (requires Hive)
+            hive_ready = self.bot.structures(UnitTypeId.HIVE).ready.exists
+            if hive_ready and UpgradeId.ZERGLINGATTACKSPEED not in upgrades:
+                if not self._research_on_cooldown(UpgradeId.ZERGLINGATTACKSPEED):
+                    self.bot.research(UpgradeId.ZERGLINGATTACKSPEED)
+                    self._mark_research(UpgradeId.ZERGLINGATTACKSPEED)
 
-        # 5. +3 Melee
-        if UpgradeId.ZERGMELEEWEAPONSLEVEL3 not in upgrades:
-            if self.bot.already_pending_upgrade(UpgradeId.ZERGMELEEWEAPONSLEVEL3) == 0:
-                self.bot.research(UpgradeId.ZERGMELEEWEAPONSLEVEL3)
+            # 5. +3 Melee
+            if UpgradeId.ZERGMELEEWEAPONSLEVEL3 not in upgrades:
+                if not self._research_on_cooldown(UpgradeId.ZERGMELEEWEAPONSLEVEL3):
+                    self.bot.research(UpgradeId.ZERGMELEEWEAPONSLEVEL3)
+                    self._mark_research(UpgradeId.ZERGMELEEWEAPONSLEVEL3)
 
-        # 5b. +3 Armor
-        if UpgradeId.ZERGGROUNDARMORSLEVEL3 not in upgrades:
-            if self.bot.already_pending_upgrade(UpgradeId.ZERGGROUNDARMORSLEVEL3) == 0:
-                self.bot.research(UpgradeId.ZERGGROUNDARMORSLEVEL3)
+            # 5b. +3 Armor
+            if UpgradeId.ZERGGROUNDARMORSLEVEL3 not in upgrades:
+                if not self._research_on_cooldown(UpgradeId.ZERGGROUNDARMORSLEVEL3):
+                    self.bot.research(UpgradeId.ZERGGROUNDARMORSLEVEL3)
+                    self._mark_research(UpgradeId.ZERGGROUNDARMORSLEVEL3)
+
+        # Air upgrades — researched from idle Spire or Greater Spire.
+        spire_idle = (
+            self.bot.structures(UnitTypeId.SPIRE).ready.idle
+            | self.bot.structures(UnitTypeId.GREATERSPIRE).ready.idle
+        )
+        if spire_idle:
+            if UpgradeId.ZERGFLYERWEAPONSLEVEL1 not in upgrades:
+                if not self._research_on_cooldown(UpgradeId.ZERGFLYERWEAPONSLEVEL1):
+                    self.bot.research(UpgradeId.ZERGFLYERWEAPONSLEVEL1)
+                    self._mark_research(UpgradeId.ZERGFLYERWEAPONSLEVEL1)
+            elif UpgradeId.ZERGFLYERARMORSLEVEL1 not in upgrades:
+                if not self._research_on_cooldown(UpgradeId.ZERGFLYERARMORSLEVEL1):
+                    self.bot.research(UpgradeId.ZERGFLYERARMORSLEVEL1)
+                    self._mark_research(UpgradeId.ZERGFLYERARMORSLEVEL1)
 
     # ------------------------------------------------------------------
     # Army production

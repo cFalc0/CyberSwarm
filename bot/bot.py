@@ -22,6 +22,7 @@ from bot.scout import ScoutManager
 from macro.opener import OpenerManager
 from macro.economy import EconomyManager
 from macro.build_order import get_build_order
+from macro.zvz import ZvZManager
 from micro.combat import CombatManager
 from micro.queens import QueenManager
 from strategy.dispatcher import Dispatcher
@@ -49,6 +50,7 @@ class CyberSwarm(BotAI):
         """Initialise subsystems once the game begins."""
         # Intelligence state written by ScoutManager
         self.enemy_race:            str         = "Unknown"
+        self.enemy_rushing:         bool        = False  # True when enemy natural seen empty
         self.scouted_units:         list[str]   = []
         self.enemy_base_location:   dict | None = None
         self.enemy_expansion_count: int         = 1  # assume at least main base
@@ -59,6 +61,7 @@ class CyberSwarm(BotAI):
         self._scout      = ScoutManager(self)
         self._opener     = OpenerManager(self)
         self._economy    = EconomyManager(self)
+        self._zvz        = ZvZManager(self)
         self._combat     = CombatManager(self)
         self._queens     = QueenManager(self)
         self._dispatcher = Dispatcher(self)
@@ -89,6 +92,10 @@ class CyberSwarm(BotAI):
         # 3. Micro — runs every frame (hardcoded, no LLM involvement)
         await self._combat.on_step()
         await self._queens.on_step()
+
+        # 3b. ZvZ-specific tech + army — only active when race is confirmed Zerg
+        if self.enemy_race == "Zerg":
+            await self._zvz.on_step()
 
         # 4. Strategy dispatcher — queries tree / LLM on an interval
         await self._dispatcher.on_step()

@@ -3,11 +3,18 @@ run.py — Entry point for CyberSwarm.
 
 Launches a StarCraft II game against the built-in AI using python-sc2.
 Configuration (race, difficulty, realtime) is read from config.py.
+CLI flags override config.py values for the current run only.
 
 Usage:
-    python run.py
+    python run.py                              # Random race, VeryHard, realtime
+    python run.py --race Zerg                  # ZvZ, VeryHard, realtime
+    python run.py --difficulty Hard            # Random race, Hard, realtime
+    python run.py --fast                       # Random race, VeryHard, no realtime
+    python run.py --race Terran --fast         # ZvT, VeryHard, no realtime
+    python run.py --race Zerg --difficulty Hard --fast
 """
 
+import argparse
 import logging
 import sys
 
@@ -68,11 +75,40 @@ _DIFF_MAP: dict[str, Difficulty] = {
 }
 
 
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run CyberSwarm vs SC2 built-in AI.")
+    parser.add_argument(
+        "--race",
+        choices=list(_RACE_MAP.keys()),
+        default=None,
+        help=f"Opponent race (default: {config.OPPONENT_RACE})",
+    )
+    parser.add_argument(
+        "--difficulty",
+        choices=list(_DIFF_MAP.keys()),
+        default=None,
+        help=f"AI difficulty (default: {config.DIFFICULTY})",
+    )
+    parser.add_argument(
+        "--fast",
+        action="store_true",
+        default=False,
+        help="Disable realtime mode (runs as fast as possible, useful for debugging)",
+    )
+    return parser.parse_args()
+
+
 def main() -> None:
     """Configure and launch a single game of SC2 vs built-in AI."""
     _setup_logging()
-    opponent_race = _RACE_MAP.get(config.OPPONENT_RACE, Race.Random)
-    difficulty    = _DIFF_MAP.get(config.DIFFICULTY, Difficulty.VeryHard)
+    args = _parse_args()
+
+    race_str  = args.race       or config.OPPONENT_RACE
+    diff_str  = args.difficulty or config.DIFFICULTY
+    realtime  = config.REALTIME and not args.fast
+
+    opponent_race = _RACE_MAP.get(race_str, Race.Random)
+    difficulty    = _DIFF_MAP.get(diff_str, Difficulty.VeryHard)
 
     run_game(
         maps.get("MagannathaAIE"),
@@ -80,7 +116,7 @@ def main() -> None:
             Bot(Race.Zerg, CyberSwarm()),
             Computer(opponent_race, difficulty),
         ],
-        realtime=config.REALTIME,
+        realtime=realtime,
     )
 
 
